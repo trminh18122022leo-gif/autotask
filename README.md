@@ -16,7 +16,7 @@ python -m pip install -r desktop/requirements.txt
 npx playwright install chromium
 ```
 
-## Sử dụng
+## Sử dụng 
 
 ```powershell
 npm start          # Mở giao diện terminal chính
