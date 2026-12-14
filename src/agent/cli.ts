@@ -40,7 +40,26 @@ import {
   animateKeyRotation,
   gradientStopsForTheme
 } from '../ui/tokyo.js';
-import { loadTheme, saveTheme, theme } from '../ui/themes.js';
+import {
+  ALL_THEMES,
+  THEME_META,
+  VALID_DENSITIES,
+  activeTokens,
+  loadTheme,
+  resolveThemeAlias,
+  saveTheme,
+  theme,
+  type DisplayMode
+} from '../ui/themes.js';
+import {
+  renderCardLines,
+  renderDataTableLines,
+  renderQuotaBar,
+  renderStatusIndicator
+} from '../ui/components/primitives.js';
+import { icons, styleFg } from '../ui/design-system/capabilities.js';
+import { getViewport } from '../ui/layout/responsive.js';
+import { runInteractiveTui } from '../ui/tui/app.js';
 import { promptSecret } from '../security/secure-input.js';
 import {
   listAccounts,
@@ -618,8 +637,8 @@ export function printReadyBanner(ctx: AgentContext): void {
     : 'Chế độ khách (Chưa chọn tài khoản)';
 
   const authState = ctx.isLoggedIn
-    ? '✔ Đã xác thực đăng nhập'
-    : '⏳ Chưa đăng nhập (Sẵn sàng tự động đăng nhập khi mở web hoặc gõ "login")';
+    ? renderStatusIndicator('success', 'Đã xác thực đăng nhập', false)
+    : renderStatusIndicator('pending', 'Chưa đăng nhập (tự động khi mở web hoặc gõ "login")', false);
 
   const modelLabel = ctx.config.modelOverride
     ? `${ctx.config.modelOverride}${ctx.config.profileOverride ? ` (${ctx.config.profileOverride})` : ' (Cố định theo lựa chọn, tự xoay key)'}`
@@ -633,27 +652,35 @@ export function printReadyBanner(ctx: AgentContext): void {
   const lats = telemetrySlots.map(s => s.avgLatencyMs).filter((x): x is number => typeof x === 'number' && x > 0);
   const sparkStr = lats.length > 0 ? `  ${renderSparkline(lats.slice(-10))}` : '';
   const keyPoolStatus = telemetrySlots.length > 0
-    ? `${badge(`${readySlots}/${telemetrySlots.length} SLOT SẴN SÀNG`, readySlots > 0 ? 'green' : 'yellow')} ${renderMeterBar(totalReqToday, Math.max(20, totalRpdCap), 10)} ${paint(`(${totalReqToday} req / ${formatTokenShort(totalTokToday)} tok)`, 'muted')}${sparkStr}`
-    : `${badge('MULTI-KEY AUTO ROTATION', 'cyber')} ${paint('(gõ "quota" để đo thông số live)', 'muted')}`;
+    ? `${badge(`${readySlots}/${telemetrySlots.length} SLOT SẴN SÀNG`, readySlots > 0 ? 'green' : 'yellow')} ${renderQuotaBar({ used: totalReqToday, limit: totalRpdCap > 0 ? totalRpdCap : undefined, width: 10, unit: 'req' })} ${paint(`(${formatTokenShort(totalTokToday)} tok)`, 'muted')}${sparkStr}`
+    : `${badge('MULTI-KEY AUTO ROTATION', 'cyan')} ${paint('(gõ "quota" để đo thông số live)', 'muted')}`;
 
-  const themeTag = theme().theme === 'cyberpunk' ? 'CYBER GRID' : 'TOKYO OS';
+  const meta = THEME_META[theme().theme] || THEME_META['obsidian-night'];
+  const tok = activeTokens();
+  const ic = icons();
+  const cardWidth = Math.max(78, Math.min(108, getViewport().contentWidth));
+
+  const cardLines = renderCardLines({
+    title: 'AUTOTASK COMMAND DECK',
+    rightTag: meta.shortTag,
+    width: cardWidth,
+    tone: 'accent',
+    lines: [
+      `${badge(meta.shortTag, 'purple')} ${styleFg('AGENT ĐÃ SẴN SÀNG TIẾP NHẬN YÊU CẦU LÀM BÀI / THAO TÁC', tok.textHigh, { bold: true })}`,
+      styleFg(ic.hRule.repeat(Math.max(20, cardWidth - 4)), tok.borderSubtle),
+      `${styleFg('Web LMS mục tiêu :', tok.textMuted)} ${styleFg(targetWeb, tok.textHigh, { bold: true })}`,
+      `${styleFg('Tài khoản        :', tok.textMuted)} ${styleFg(targetAcc, tok.textPrimary)}`,
+      `${styleFg('Trạng thái phiên :', tok.textMuted)} ${authState}`,
+      `${styleFg('Model AI         :', tok.textMuted)} ${styleFg(modelLabel, tok.accentSecondary)}`,
+      `${styleFg('Key-Pool Router  :', tok.textMuted)} ${keyPoolStatus}`,
+      `${styleFg('Gợi ý lệnh       :', tok.textMuted)} ${styleFg('"Vào LMS kiểm tra bài tập tuần này", "Làm bài trắc nghiệm", v.v.', tok.textSecondary)}`,
+      `${styleFg('Phím tắt         :', tok.textMuted)} ${styleFg('"login", "switch", "key", "key add", "model", "models", "quota", "theme", "help", "exit"', tok.textMuted)}`
+    ]
+  });
 
   console.log('');
-  console.log(gradientText('┏' + '━'.repeat(78) + '┓'));
-  console.log(
-    paint('┃ ', 'purple', true) +
-    badge(themeTag, theme().theme === 'cyberpunk' ? 'cyber' : 'purple') + ' ' +
-    paint('🤖 AGENT ĐÃ SẴN SÀNG TIẾP NHẬN YÊU CẦU LÀM BÀI / THAO TÁC', 'cyan', true)
-  );
-  console.log(paint('┣' + '─'.repeat(78), 'violet'));
-  console.log(paint('┃ ', 'purple') + paint(`• Web LMS mục tiêu : ${targetWeb}`, 'fg', true));
-  console.log(paint('┃ ', 'purple') + paint(`• Tài khoản        : ${targetAcc}`, 'fg'));
-  console.log(paint('┃ ', 'purple') + paint(`• Trạng thái phiên : ${authState}`, ctx.isLoggedIn ? 'green' : 'yellow'));
-  console.log(paint('┃ ', 'purple') + paint(`• Model AI         : ${modelLabel}`, 'cyan'));
-  console.log(paint('┃ ', 'purple') + paint('• Key-Pool Router  : ', 'fg') + keyPoolStatus);
-  console.log(paint('┃ ', 'purple') + paint(`• Gợi ý lệnh       : "Vào LMS kiểm tra bài tập tuần này", "Làm bài trắc nghiệm", v.v.`, 'muted'));
-  console.log(paint('┃ ', 'purple') + paint(`• Phím tắt         : "login", "switch", "key", "key add", "model", "models", "quota", "theme", "fx", "help", "exit"`, 'muted'));
-  console.log(gradientText('┗' + '━'.repeat(78) + '┛') + '\n');
+  for (const l of cardLines) console.log(l);
+  console.log('');
 }
 
 async function handleLogsCommand(rawQuery: string): Promise<void> {
@@ -925,28 +952,37 @@ export async function promptStartupAccount(
   return true;
 }
 
-/** Renders color-coded status banner and quick log hint after agent execution */
+/** Renders semantic status card and quick log hint after agent execution */
 export function renderAgentResultBanner(result: AgentExecutionResult): void {
-  const tone = result.status === 'DONE'
-    ? 'green'
-    : (result.status === 'NEEDS_REVIEW' || result.status === 'WAITING_FOR_AUTH' ? 'yellow' : 'red');
-  const barStops = result.status === 'DONE'
-    ? gradientStopsForTheme('success')
-    : (result.status === 'FAILED' ? gradientStopsForTheme('danger') : gradientStopsForTheme('warn'));
-  const icon = result.status === 'DONE' ? '✔' : (result.status === 'FAILED' ? '✖' : '⚠');
+  const semantic = result.status === 'DONE'
+    ? 'completed'
+    : result.status === 'NEEDS_REVIEW'
+      ? 'review_required'
+      : result.status === 'WAITING_FOR_AUTH'
+        ? 'auth_required'
+        : 'error';
+  const cardTone = result.status === 'DONE'
+    ? 'success'
+    : (result.status === 'NEEDS_REVIEW' || result.status === 'WAITING_FOR_AUTH' ? 'warning' : 'error');
+  const tok = activeTokens();
+  const ic = icons();
+  const w = Math.max(64, Math.min(104, getViewport().contentWidth));
+
+  const lines = renderCardLines({
+    title: `EXECUTION RESULT · ${result.status}`,
+    rightTag: `${(result.durationMs / 1000).toFixed(1)}s · ${result.modelCalls} AI calls`,
+    width: w,
+    tone: cardTone,
+    lines: [
+      `${renderStatusIndicator(semantic, result.status, true)}  ${styleFg(`[KẾT QUẢ AGENT - ${result.status}]`, tok.textHigh, { bold: true })}`,
+      ...(result.runLogPath ? [styleFg(`${ic.info} Gõ "logs 1" (hoặc "xem log") để xem chi tiết từng bước thực thi.`, tok.textMuted)] : [])
+    ]
+  });
 
   console.log('');
-  console.log(gradientText('┏' + '━'.repeat(78) + '┓', barStops));
-  console.log(
-    paint('┃ ', tone, true) +
-    badge(result.status, tone) + ' ' +
-    paint(`${icon} [KẾT QUẢ AGENT - ${result.status}] (Thời gian: ${(result.durationMs / 1000).toFixed(1)}s, ${result.modelCalls} AI calls)`, tone, true)
-  );
-  console.log(gradientText('┗' + '━'.repeat(78) + '┛', barStops) + '\n');
+  for (const l of lines) console.log(l);
+  console.log('');
   console.log(result.summary);
-  if (result.runLogPath) {
-    console.log(paint(`\n💡 Gõ "logs 1" (hoặc "xem log") để xem chi tiết lập luận AI & từng bước thực thi.`, 'muted'));
-  }
   console.log('');
 }
 
@@ -1051,12 +1087,22 @@ export async function runAgentCli(): Promise<void> {
     return;
   }
 
-  // Mode 2: Interactive Multi-Turn REPL (autotask>)
-  await introAnimation();
-  header('AUTONOMOUS AGENT MODE  /  INTERACTIVE REPL');
-  renderBreadcrumb(['COMMAND DECK', 'AUTONOMOUS AGENT', 'TERMINAL REPL']);
+  // Interactive TTY without single-prompt and without --classic/--legacy: launch persistent full-screen TUI
+  const rawArgs = process.argv.slice(2);
+  const wantClassic = rawArgs.includes('--classic') || rawArgs.includes('--legacy') || process.env.AUTOTASK_CLASSIC === '1';
+  if (!singlePrompt && !wantClassic && input.isTTY && output.isTTY && typeof input.setRawMode === 'function') {
+    await runInteractiveTui({
+      initialNav: 'overview',
+      openAccountSelectorOnStart: true,
+      initialContext: ctx
+    });
+    return;
+  }
 
-  console.log(paint(`\n✦ Chào mừng đến với AutoTask AI Autonomous Agent!`, 'cyan', true));
+  // Mode 2: Interactive Multi-Turn REPL (classic fallback for non-TTY / piped / --classic)
+  await introAnimation();
+  header('AUTONOMOUS AGENT · INTERACTIVE SESSION');
+  renderBreadcrumb(['Command Deck', 'Autonomous Agent', 'Session']);
 
   const rl = createInterface({ input, output });
 
@@ -1073,7 +1119,9 @@ export async function runAgentCli(): Promise<void> {
       const accBadge = ctx.activeAccountId
         ? (ctx.activeAccountId === 'in_memory' ? 'guest-mem' : ctx.activeAccountId)
         : 'no-acc';
-      const authGlyph = ctx.isLoggedIn ? paint('●', 'green') : paint('○', 'yellow');
+      const ic = icons();
+      const tok = activeTokens();
+      const authGlyph = ctx.isLoggedIn ? styleFg(ic.active, tok.statusSuccess) : styleFg(ic.pending, tok.statusWarning);
       const activeModel = ctx.config.modelOverride || 'auto-pool';
       const telemetrySlots = getKeySlotTelemetrySnapshot();
       const readySlots = telemetrySlots.filter(s => s.cooldownRemainingMs === 0).length;
@@ -1081,16 +1129,18 @@ export async function runAgentCli(): Promise<void> {
       const keyPoolTag = telemetrySlots.length > 0
         ? `keys:${readySlots}/${telemetrySlots.length} (${reqToday}req)`
         : 'keys:ready';
-      const themeTag = `${theme().theme === 'cyberpunk' ? 'CYBER' : 'TOKYO'}${theme().animations === false ? '·STATIC' : '·FX'}`;
+      const curMeta = THEME_META[theme().theme] || THEME_META['obsidian-night'];
+      const themeTag = `${curMeta.shortTag}${theme().animations === false ? '·STATIC' : ''}`;
+      const sep = styleFg(' | ', tok.borderStandard);
       const hudLine =
-        paint('╭─[', 'muted') +
-        authGlyph + ' ' + paint(accBadge, 'cyan', true) +
-        paint(' | ', 'muted') + paint(activeModel, 'purple') +
-        paint(' | ', 'muted') + paint(keyPoolTag, readySlots > 0 || telemetrySlots.length === 0 ? 'green' : 'yellow') +
-        paint(' | ', 'muted') + paint(themeTag, 'violet') +
-        paint(']', 'muted');
+        styleFg(`${ic.tl}${ic.hRule}[`, tok.borderSubtle) +
+        `${authGlyph} ${styleFg(accBadge, tok.accentSecondary, { bold: true })}` +
+        sep + styleFg(activeModel, tok.accentPrimary) +
+        sep + styleFg(keyPoolTag, readySlots > 0 || telemetrySlots.length === 0 ? tok.statusSuccess : tok.statusWarning) +
+        sep + styleFg(themeTag, tok.textMuted) +
+        styleFg(']', tok.borderSubtle);
       console.log(hudLine);
-      const promptText = paint('╰─▶ ', 'cyan', true) + gradientText('autotask> ', undefined, true);
+      const promptText = styleFg(`${ic.bl}${ic.hRule}${ic.nav} `, tok.borderFocused) + styleFg('autotask', tok.textHigh, { bold: true }) + styleFg(' › ', tok.accentPrimary, { bold: true });
       const rawInput = await rl.question(promptText);
       const query = rawInput.trim();
 
@@ -1449,26 +1499,34 @@ export async function runAgentCli(): Promise<void> {
           console.log('\n' + badge('FX DISABLED', 'muted') + ' ' + paint('Đã TẮT hiệu ứng chuyển động (Static TrueColor mode).', 'muted') + '\n');
           continue;
         }
-        let nextTheme: 'tokyo-night' | 'cyberpunk' | null = null;
+        if (arg.startsWith('mode ')) {
+          const modeVal = arg.replace(/^mode\s+/, '').trim() as DisplayMode;
+          if ((VALID_DENSITIES as readonly string[]).includes(modeVal)) {
+            await saveTheme({ ...curTheme, density: modeVal });
+            console.log('\n' + badge('DISPLAY MODE', 'cyan') + ' ' + paint(`Đã chuyển mật độ hiển thị sang ${modeVal.toUpperCase()}.`, 'fg', true) + '\n');
+          } else {
+            console.log(paint(`Chế độ hợp lệ: ${VALID_DENSITIES.join(', ')}\n`, 'yellow'));
+          }
+          continue;
+        }
+        let nextTheme = arg ? resolveThemeAlias(arg) : null;
         if (!arg) {
-          nextTheme = curTheme.theme === 'tokyo-night' ? 'cyberpunk' : 'tokyo-night';
-        } else if (arg === 'cyber' || arg === 'cyberpunk') {
-          nextTheme = 'cyberpunk';
-        } else if (arg === 'tokyo' || arg === 'tokyo-night') {
-          nextTheme = 'tokyo-night';
+          const curIdx = ALL_THEMES.indexOf(curTheme.theme);
+          nextTheme = ALL_THEMES[(curIdx + 1) % ALL_THEMES.length];
         }
         if (!nextTheme) {
-          console.log(paint('Cách dùng: "theme" (đổi qua lại), "theme tokyo", "theme cyberpunk", "theme anim on", hoặc "theme anim off".\n', 'yellow'));
+          console.log(paint(`Theme hỗ trợ: ${ALL_THEMES.join(', ')} (hoặc "theme anim on|off", "theme mode standard|compact|focus|detailed").\n`, 'yellow'));
           continue;
         }
         await saveTheme({ ...curTheme, theme: nextTheme });
+        const nextMeta = THEME_META[nextTheme];
         console.log(
           '\n' +
-          badge('THEME UPDATED', nextTheme === 'cyberpunk' ? 'cyber' : 'purple') + ' ' +
-          gradientText(`Đã chuyển sang giao diện ${nextTheme.toUpperCase()}`, undefined, true) + '  ' +
+          badge('THEME UPDATED', 'purple') + ' ' +
+          paint(`Đã chuyển sang ${nextMeta.displayName}`, 'fg', true) + '  ' +
           renderThemeSwatches(nextTheme)
         );
-        header('AUTONOMOUS AGENT MODE  /  INTERACTIVE REPL');
+        header('AUTONOMOUS AGENT · INTERACTIVE SESSION');
         printReadyBanner(ctx);
         continue;
       }
@@ -1531,34 +1589,31 @@ export async function runAgentCli(): Promise<void> {
         normCmd === 'huong dan' ||
         lower === '/help'
       ) {
-        console.log(paint(`\n[Trợ giúp Agent Mode — Quy trình tự động A-Z]`, 'cyan', true));
-        console.log(`- Chỉ cần chọn hồ sơ (hoặc nhập tài khoản/mật khẩu ngay trong câu lệnh) rồi gõ yêu cầu tự nhiên.`);
-        console.log(`- Ngay sau khi nhập lệnh, bạn sẽ được chọn model AI phù hợp (hoặc nhấn Enter để dùng Tự động thông minh).`);
-        console.log(`- Lệnh nhanh:`);
-        console.log(`  • "switch"                  : Đổi hoặc thêm hồ sơ tài khoản & trang web LMS.`);
-        console.log(`  • "login"                   : Tự động đăng nhập ngay vào LMS với hồ sơ đã chọn.`);
-        console.log(`  • "model"                   : Chọn trước / đổi model AI đang sử dụng (gõ "a" để gắn key vào profile).`);
-        console.log(`  • "key [API_KEY...]"        : Nhập 1 hoặc nhiều API key riêng để quét & xoay vòng.`);
-        console.log(`  • "key add [prf] [keys]"    : Gắn thêm API key vào profile (chọn theo STT hoặc ID) để xoay vòng.`);
-        console.log(`  • "models"                  : Mở Model Center (Quản lý Profile, API Key & Quota Monitor).`);
-        console.log(`  • "quota" / "quota full"    : Đo live RPM/TPM/RPD & trạng thái từng model của mỗi API key (mọi provider).`);
-        console.log(`  • "quota watch [giây]"      : Live Dashboard cập nhật tại chỗ theo dõi key reset.`);
-        console.log(`  • "key stats [API_KEY]"     : Đo chi tiết Context/Output/RPM/TPM từng model của 1 API key.`);
-        console.log(`  • "logs [số|latest]"        : Xem log chi tiết (model switch, lập luận & đáp án từng câu quiz).`);
-        console.log(`  • "playbooks"               : Xem các kịch bản web/môn học đã được ghi nhớ.`);
-        console.log(`  • "playbook forget <id|all>": Xóa kịch bản đã ghi nhớ.`);
-        console.log(`- Quản lý tài khoản:`);
-        console.log(`  • "account add"     : Thêm và lưu tài khoản LMS vào Windows Credential Manager.`);
-        console.log(`  • "account list"    : Xem danh sách tài khoản đã lưu.`);
-        console.log(`  • "account use <id>": Chọn tài khoản mặc định.`);
-        console.log(`  • "account forget"  : Xóa session cookies để đăng nhập lại từ đầu.`);
-        console.log(`- Điều khiển hệ thống & Giao diện:`);
-        console.log(`  • "theme [tokyo|cyberpunk|anim on|anim off]": Đổi màu TrueColor & bật/tắt hiệu ứng.`);
-        console.log(`  • "fx" / "fx rotate" / "banner"             : Phát lại hiệu ứng Neon, hiệu ứng xoay key & làm mới HUD.`);
-        console.log(`  • "status" : Xem trạng thái trình duyệt và dữ liệu thu thập.`);
-        console.log(`  • "close"  : Đóng trình duyệt Chromium.`);
-        console.log(`  • "clear"  : Xóa màn hình terminal.`);
-        console.log(`  • "exit"   : Thoát REPL.\n`);
+        header('HELP · AUTOTASK AGENT COMMANDS');
+        const helpRows = renderDataTableLines(
+          [
+            { header: 'Nhóm', minWidth: 12, maxWidth: 14, priority: 2 },
+            { header: 'Lệnh', minWidth: 24, maxWidth: 30, priority: 1 },
+            { header: 'Mô tả chức năng hiện có', minWidth: 30, maxWidth: 58, priority: 1 }
+          ],
+          [
+            ['Phiên & Web', 'switch / login', 'Đổi hồ sơ/URL LMS hoặc đăng nhập ngay'],
+            ['Phiên & Web', 'status / close / clear / exit', 'Xem trạng thái trình duyệt, đóng Chromium, xóa màn hình, thoát'],
+            ['Model & Quota', 'model / models', 'Chọn model AI hoặc mở Quota Intelligence Center'],
+            ['Model & Quota', 'key [API_KEY] / key add', 'Quét API key riêng hoặc gắn thêm key vào profile xoay vòng'],
+            ['Model & Quota', 'quota / quota full / quota watch', 'Đo live RPM/TPM/RPD từng model hoặc mở Live Watch Dashboard'],
+            ['Model & Quota', 'key stats [API_KEY]', 'Đo chi tiết Context/Output/RPM/TPM của 1 API key bất kỳ'],
+            ['Log & Memory', 'logs [số|latest]', 'Xem log chi tiết các bước thực thi & lập luận'],
+            ['Log & Memory', 'playbooks / playbook forget', 'Xem hoặc xóa kịch bản web/môn học đã ghi nhớ'],
+            ['Tài khoản', 'account add | list | use | forget', 'Quản lý tài khoản trong Windows Credential Manager & cookies'],
+            ['Giao diện', 'theme [tên|anim on/off|mode ...]', 'Đổi 8 theme (obsidian, tokyo, cyber, aurora, emerald, oled, light, hc)'],
+            ['Giao diện', 'fx / fx rotate / banner', 'Làm mới HUD Command Deck hoặc kiểm tra trạng thái xoay key']
+          ],
+          { indent: 2 }
+        );
+        console.log('');
+        for (const l of helpRows) console.log(l);
+        console.log('');
         continue;
       }
 

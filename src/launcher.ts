@@ -1,5 +1,5 @@
-/** Main Command Deck: Tokyo Night / Cyberpunk Workstation Console.
- * Arrow-key navigable, non-flicker re-rendering, complete 13 modules and real-time status HUD.
+/** AutoTask AI — Command Deck Main Launcher.
+ * Preserves all existing entry points, flags (--deck/--menu), allowlisted npm-runner invocations, and default agent mode.
  */
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
@@ -15,22 +15,28 @@ import {
   fail,
   close,
   renderBreadcrumb,
-  renderPanelBox,
-  renderMeterBar,
   paint,
-  badge,
   introAnimation,
-  setupTerminalCleanup,
-  toast
+  setupTerminalCleanup
 } from './ui/tokyo.js';
-import { loadTheme, theme } from './ui/themes.js';
+import { loadTheme, theme, THEME_META, activeTokens } from './ui/themes.js';
 import { selectMenu, type MenuItem } from './ui/menu.js';
+import {
+  renderResponsiveCardPair,
+  renderStatusIndicator,
+  renderQuotaBar,
+  renderDataTableLines,
+  formatKeyValueLine
+} from './ui/components/primitives.js';
+import { styleFg } from './ui/design-system/capabilities.js';
+import { getViewport } from './ui/layout/responsive.js';
 import { dashboardAlerts, showReports, recentReports } from './ui/dashboard.js';
 import { checkFirstRunStatus, browserSetupInteractive } from './setup.js';
 import { runModelCenter } from './ui/model-center-cli.js';
 import { readProfilesDb } from './model-center/routing.js';
 import { countTotalProfileKeySlots } from './model-center/key-manager.js';
 import { getKeySlotTelemetrySnapshot } from './model-center/model-router.js';
+import { formatTokenShort } from './model-center/quota-checker.js';
 import { runAppearanceStudio } from './ui/appearance-cli.js';
 import { runTaskQueueCli } from './ui/task-queue-cli.js';
 import { runDeadlineRadarCli } from './ui/deadline-radar-cli.js';
@@ -40,25 +46,29 @@ import { listAllCheckpoints } from './task-manager.js';
 import { bootstrapIntermediateCa } from './ca-bootstrap.js';
 import { npmRunInvocation } from './npm-runner.js';
 import { runAgentCli } from './agent/cli.js';
+import { runInteractiveTui } from './ui/tui/app.js';
 
 type RecordAny = Record<string, any>;
-const python = process.env.AUTOTASK_PYTHON || 'python';
 
 const menu: MenuItem[] = [
-  { id: '1', label: 'Browser Agent', description: 'Web tasks, Moodle, Forms, an toàn có xác nhận nộp' },
-  { id: '2', label: 'Desktop Computer Use', description: 'Quan sát và điều khiển cửa sổ Windows UI Automation' },
-  { id: '3', label: 'LMS & Course Discovery', description: 'Quét tự động khóa học, môn học, bài tập & deadline' },
-  { id: '4', label: 'Task Queue', description: 'Quản lý tác vụ, tiến độ, checkpoint, tạm dừng & thử lại' },
-  { id: '5', label: 'Model Center', description: 'Quản lý AI: My Models, Catalog, Key Manager & Routing' },
-  { id: '6', label: 'Account Vault', description: 'Quản lý tài khoản LMS, mật khẩu Windows Keyring & Sessions' },
-  { id: '7', label: 'AI Notes', description: 'Ghi chú chỉ dẫn riêng cho AI (Global, Host & Task scoped)' },
-  { id: '8', label: 'Deadline Radar', description: 'Ra-đa theo dõi hạn chót bài tập theo thời gian thực' },
-  { id: '9', label: 'Task History & Reports', description: 'Lịch sử thực thi, điểm số đã quan sát & báo cáo chi tiết' },
-  { id: '10', label: 'Appearance Studio', description: 'Đổi Theme (Tokyo Night/Cyberpunk), font, opacity & cursor' },
-  { id: '11', label: 'Setup Wizard', description: 'Tạo & chỉnh sửa cấu hình multi-site, multi-account' },
-  { id: '12', label: 'System Doctor', description: 'Chẩn đoán môi trường, dependencies, Keyring & Playwright' },
-  { id: '13', label: 'Autonomous Agent', description: 'Điều khiển bằng prompt tự nhiên (Codex/Claude-style terminal agent)' },
-  { id: '0', label: 'Exit', description: 'Đóng Command Deck an toàn' }
+  // WORKSPACE
+  { id: '13', group: 'WORKSPACE', label: 'Autonomous Agent', description: 'Điều khiển bằng ngôn ngữ tự nhiên theo phiên tương tác' },
+  { id: '1', group: 'WORKSPACE', label: 'Browser Agent', description: 'Web tasks, Moodle, Forms, an toàn có xác nhận nộp' },
+  { id: '2', group: 'WORKSPACE', label: 'Desktop Computer Use', description: 'Quan sát và điều khiển cửa sổ Windows UI Automation' },
+  { id: '3', group: 'WORKSPACE', label: 'LMS & Course Discovery', description: 'Quét tự động khóa học, môn học, bài tập & deadline' },
+  { id: '4', group: 'WORKSPACE', label: 'Task Queue', description: 'Quản lý tác vụ, tiến độ, checkpoint, tạm dừng & thử lại' },
+  // INTELLIGENCE
+  { id: '5', group: 'INTELLIGENCE', label: 'Model Center', description: 'Quota Intelligence, My Models, Catalog, Key Pool & Routing' },
+  // ORGANIZATION
+  { id: '8', group: 'ORGANIZATION', label: 'Deadline Radar', description: 'Theo dõi hạn chót bài tập theo mức độ ưu tiên thực tế' },
+  { id: '9', group: 'ORGANIZATION', label: 'Task History & Reports', description: 'Lịch sử thực thi, điểm số đã quan sát & báo cáo chi tiết' },
+  { id: '7', group: 'ORGANIZATION', label: 'AI Notes', description: 'Ghi chú chỉ dẫn riêng cho AI (Global, Host & Task scoped)' },
+  // SYSTEM
+  { id: '6', group: 'SYSTEM', label: 'Account Vault', description: 'Tài khoản LMS, mật khẩu Windows Keyring & Sessions' },
+  { id: '10', group: 'SYSTEM', label: 'Appearance Studio', description: '8 theme (Obsidian Night mặc định), font, opacity & cursor' },
+  { id: '11', group: 'SYSTEM', label: 'Setup Wizard', description: 'Tạo & chỉnh sửa cấu hình multi-site, multi-account' },
+  { id: '12', group: 'SYSTEM', label: 'System Doctor', description: 'Chẩn đoán môi trường, dependencies, Keyring & TLS' },
+  { id: '0', group: 'SYSTEM', label: 'Exit', description: 'Đóng Command Deck an toàn' }
 ];
 
 async function collectWorkspaceState() {
@@ -82,7 +92,7 @@ async function collectWorkspaceState() {
   const accountsCount = Object.keys(accounts).length;
 
   const browserConfigExists = existsSync('.private/browser-task.json');
-  const browserAgentStatus = browserConfigExists ? 'SẴN SÀNG (READY)' : 'CHƯA CẤU HÌNH (CẦN SETUP)';
+  const browserAgentStatus = browserConfigExists ? 'READY' : 'NOT CONFIGURED';
 
   let queuedTasks = 0;
   let runningTasks = 0;
@@ -118,6 +128,50 @@ async function collectWorkspaceState() {
   };
 }
 
+function renderCommandDeckHelp(): void {
+  header('HELP · KEYBOARD SHORTCUTS & COMMANDS');
+  renderBreadcrumb(['Command Deck', 'Help']);
+  section('Điều hướng bàn phím');
+  const keyLines = renderDataTableLines(
+    [
+      { header: 'Phím tắt', minWidth: 16, maxWidth: 22 },
+      { header: 'Chức năng', minWidth: 32, maxWidth: 68 }
+    ],
+    [
+      ['↑ / ↓ hoặc j / k', 'Di chuyển giữa các mục menu'],
+      ['Home / End', 'Nhảy về mục đầu hoặc cuối danh sách'],
+      ['PgUp / PgDn', 'Cuộn nhanh 5 mục trong danh sách dài'],
+      ['0 – 13', 'Chọn nhanh theo số thứ tự truyền thống'],
+      ['Enter', 'Kích hoạt thao tác đang chọn'],
+      ['Ctrl+K hoặc /', 'Mở Command Palette tìm nhanh thao tác hiện có'],
+      ['F1 hoặc ?', 'Mở màn hình trợ giúp phím tắt'],
+      ['Esc / Ctrl+C', 'Quay lại hoặc đóng Command Deck an toàn']
+    ],
+    { indent: 2 }
+  );
+  for (const l of keyLines) console.log(l);
+
+  section('Lệnh CLI trực tiếp');
+  const cmdLines = renderDataTableLines(
+    [
+      { header: 'Lệnh', minWidth: 22, maxWidth: 28 },
+      { header: 'Màn hình / Chức năng', minWidth: 32, maxWidth: 64 }
+    ],
+    [
+      ['npm start', 'Mở chế độ Autonomous Agent mặc định'],
+      ['npm start -- --deck', 'Mở giao diện Command Deck 4 nhóm phân hệ'],
+      ['npm run models', 'Mở Model Center & Quota Intelligence Center'],
+      ['npm run accounts', 'Mở Account Vault (Windows Credential Manager)'],
+      ['npm run queue', 'Mở Task Queue & Checkpoint Inspector'],
+      ['npm run radar', 'Mở Deadline Radar theo dõi hạn nộp'],
+      ['npm run appearance', 'Mở Appearance Studio (8 theme & tùy chỉnh)'],
+      ['npm run doctor', 'Chạy System Doctor kiểm tra môi trường & TLS']
+    ],
+    { indent: 2 }
+  );
+  for (const l of cmdLines) console.log(l);
+}
+
 function execute(args: string[], label: string): void {
   info('Mở ' + label + '…');
   // Phase 9C: no shell. Only "npm run <allowlisted script>" is accepted; it is executed as "node npm-cli.js run <script>".
@@ -147,9 +201,21 @@ export async function launch(): Promise<void> {
   setupTerminalCleanup();
   await loadTheme();
 
-  // Unified single-workflow default: go straight to Autonomous Agent (Select Profile / Credentials -> Enter Prompt -> A-Z Execution)
-  // Pass --deck or --menu to open the legacy 13-module Command Deck
+  // Interactive TTY default: launch the full-screen persistent TUI (unless --classic/--legacy/AUTOTASK_CLASSIC=1 or single-prompt arg)
   const args = process.argv.slice(2);
+  const wantClassic = args.includes('--classic') || args.includes('--legacy') || process.env.AUTOTASK_CLASSIC === '1';
+  const hasPositionalPrompt = args.some(a => !a.startsWith('-'));
+  const isInteractiveTty = Boolean(stdin.isTTY && stdout.isTTY && stdin.setRawMode);
+
+  if (!wantClassic && !hasPositionalPrompt && isInteractiveTty) {
+    await runInteractiveTui({
+      initialNav: 'overview',
+      openAccountSelectorOnStart: !args.includes('--deck') && !args.includes('--menu')
+    });
+    return;
+  }
+
+  // Non-TTY, single-prompt CLI, or explicit classic mode: preserve traditional workflow identically
   if (!args.includes('--deck') && !args.includes('--menu')) {
     await runAgentCli();
     return;
@@ -161,9 +227,9 @@ export async function launch(): Promise<void> {
   const firstRun = await checkFirstRunStatus();
   if (!firstRun.browserTaskConfigured) {
     header('FIRST-RUN SETUP ASSISTANT');
-    renderBreadcrumb(['COMMAND DECK', 'FIRST-RUN ONBOARDING']);
-    info('Chào mừng bạn đến với AutoTask AI Terminal Workstation!');
-    firstRun.details.forEach(d => warn(`  • ${d}`));
+    renderBreadcrumb(['Command Deck', 'First-Run Onboarding']);
+    info('Chào mừng bạn đến với AutoTask AI Command Deck.');
+    firstRun.details.forEach(d => warn(d));
     info('Bạn có thể cấu hình nhanh Browser Agent ngay bây giờ hoặc tiếp tục vào Command Deck.');
 
     if (stdin.isTTY) {
@@ -180,38 +246,87 @@ export async function launch(): Promise<void> {
     }
   }
 
+  let lastSelectedId: string | undefined;
+
   while (true) {
-    header('COMMAND DECK  /  AI WORKSTATION');
-    renderBreadcrumb(['AUTOTASK AI', 'COMMAND DECK']);
+    const curTheme = theme();
+    const meta = THEME_META[curTheme.theme] || THEME_META['obsidian-night'];
+    const tok = activeTokens();
+    const vp = getViewport();
+
+    header('COMMAND DECK');
+    renderBreadcrumb(['AutoTask AI', 'Command Deck']);
 
     const s = await collectWorkspaceState();
     const telSlots = getKeySlotTelemetrySnapshot();
     const reqToday = telSlots.reduce((sum, x) => sum + (x.usedRpdToday || 0), 0);
-    const capToday = telSlots.reduce((sum, x) => sum + (x.limits?.rpd || 0), 0);
+    const tokToday = telSlots.reduce((sum, x) => sum + (x.usedTokensToday || 0), 0);
+    const knownRpdCap = telSlots.reduce((sum, x) => sum + (x.limits?.rpd || 0), 0);
 
-    section('BẢNG ĐIỀU KHIỂN HỆ THỐNG (LIVE WORKSPACE HUD)');
-    renderPanelBox(
-      'WORKSTATION STATUS & KEY-POOL TELEMETRY',
-      [
-        `Theme & FX       : ${paint(theme().theme.toUpperCase(), theme().theme === 'cyberpunk' ? 'purple' : 'cyan', true)} · ${theme().animations !== false ? badge('FX ON', 'green') : badge('FX OFF', 'muted')}`,
-        `Model & Key Pool : ${paint(`${s.defaultModel} [${s.defaultProvider.toUpperCase()}]`, 'aqua', true)} · ${s.modelProfilesCount} profile / ${s.totalKeySlots} API key slot`,
-        `Tải API hôm nay  : ${renderMeterBar(reqToday, Math.max(20, capToday), 14)} (${reqToday} requests hôm nay)`,
-        `Tài khoản & Web  : ${s.accountsCount} tài khoản OS Keyring · Browser ${s.browserAgentStatus}`,
-        `Tác vụ & Radar   : ${s.runningTasks} chạy / ${s.queuedTasks} chờ · Deadline: ${s.alerts.urgent} ≤24h / ${s.alerts.overdue} quá hạn`
-      ],
-      theme().theme === 'cyberpunk' ? 'cyan' : 'purple',
-      `${s.totalKeySlots} KEYS`
+    const intelligenceLines = [
+      formatKeyValueLine('Model mặc định', `${s.defaultModel} (${s.defaultProvider.toUpperCase()})`, s.modelProfilesCount > 0 ? tok.textHigh : tok.statusWarning, 18),
+      formatKeyValueLine('Hồ sơ & Key Pool', `${s.modelProfilesCount} profile · ${s.totalKeySlots} key slot`, tok.accentSecondary, 18),
+      `  ${styleFg('Sử dụng phiên   ', tok.textMuted)}  ${renderQuotaBar({ used: reqToday, limit: knownRpdCap > 0 ? knownRpdCap : undefined, width: 12, unit: 'req', labelWhenUnknown: 'chưa có giới hạn' })}`,
+      formatKeyValueLine('Token phiên', `${formatTokenShort(tokToday)} tok (quan sát cục bộ)`, tok.textSecondary, 18)
+    ];
+
+    const browserStatus = s.browserConfigExists
+      ? renderStatusIndicator('available', 'READY', false)
+      : renderStatusIndicator('not_configured', 'NOT CONFIGURED', false);
+    const deadlineStatus = s.alerts.overdue > 0
+      ? renderStatusIndicator('error', `${s.alerts.overdue} quá hạn / ${s.alerts.urgent} ≤24h`, false)
+      : s.alerts.urgent > 0
+        ? renderStatusIndicator('warning', `${s.alerts.urgent} ≤24h`, false)
+        : renderStatusIndicator('success', 'Không có hạn gấp', false);
+
+    const workspaceLines = [
+      formatKeyValueLine('Account Vault', `${s.accountsCount} tài khoản (OS Keyring)`, tok.textPrimary, 18),
+      `  ${styleFg('Browser Config  ', tok.textMuted)}  ${browserStatus}`,
+      formatKeyValueLine('Hàng đợi tác vụ', `${s.runningTasks} chạy · ${s.queuedTasks} chờ · ${s.reportsCount} báo cáo`, tok.textPrimary, 18),
+      `  ${styleFg('Deadline Radar  ', tok.textMuted)}  ${deadlineStatus}`
+    ];
+
+    console.log('');
+    const cards = renderResponsiveCardPair(
+      {
+        title: 'INTELLIGENCE & QUOTA',
+        lines: intelligenceLines,
+        rightTag: `${s.totalKeySlots} KEYS`,
+        tone: 'accent'
+      },
+      {
+        title: 'WORKSPACE & SYSTEM',
+        lines: workspaceLines,
+        rightTag: `${meta.shortTag} · ${vp.breakpoint.toUpperCase()}`,
+        tone: 'default'
+      }
     );
+    for (const l of cards) console.log(l);
 
     if (!s.browserConfigExists) {
-      warn('Chưa có cấu hình tác vụ trình duyệt (.private/browser-task.json). Hãy chọn [11] Setup Wizard.');
+      console.log('');
+      warn('Chưa có cấu hình tác vụ trình duyệt (.private/browser-task.json). Chọn [11] Setup Wizard để thiết lập.');
     }
 
-    const action = await selectMenu('MENU CHÍNH (ĐIỀU HƯỚNG BẰNG PHÍM MŨI TÊN HOẶC SỐ)', menu);
+    console.log('');
+    const action = await selectMenu('NAVIGATION · AUTOTASK COMMAND DECK', menu, {
+      enablePalette: true,
+      enableHelpKey: true,
+      initialId: lastSelectedId
+    });
+
+    if (action === '__help__') {
+      renderCommandDeckHelp();
+      await pause();
+      continue;
+    }
+
     if (action === '0' || action.toLowerCase() === 'exit') {
       close('PHIÊN LÀM VIỆC ĐÃ ĐÓNG AN TOÀN');
       break;
     }
+
+    lastSelectedId = action;
 
     if (action === '1') {
       if (!s.browserConfigExists) {

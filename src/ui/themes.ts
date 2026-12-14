@@ -1,6 +1,19 @@
-import {mkdir,readFile,writeFile} from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import {
+  ALL_THEMES,
+  DESIGN_TOKENS,
+  THEME_META,
+  getTokens,
+  resolveThemeAlias,
+  type SemanticTokens,
+  type ThemeMeta,
+  type ThemeName
+} from './design-system/tokens.js';
+import type { DisplayMode } from './layout/responsive.js';
 
-export type ThemeName = 'tokyo-night' | 'cyberpunk';
+export type { ThemeName, SemanticTokens, ThemeMeta, DisplayMode };
+export { ALL_THEMES, DESIGN_TOKENS, THEME_META, getTokens, resolveThemeAlias };
+
 export type CursorShape = 'bar' | 'vintage' | 'underscore' | 'filledBox' | 'emptyBox';
 
 export interface ThemeSettings {
@@ -10,18 +23,40 @@ export interface ThemeSettings {
   opacity: number;
   animations?: boolean;
   cursorShape?: CursorShape;
+  density?: DisplayMode;
 }
 
 export const DEFAULT_THEME: ThemeSettings = {
-  theme: 'tokyo-night',
+  theme: 'obsidian-night',
   font: 'Cascadia Code',
   fontSize: 12,
   opacity: 96,
   animations: true,
-  cursorShape: 'bar'
+  cursorShape: 'bar',
+  density: 'standard'
 };
 
+/**
+ * Legacy-compatible palette lookup across all 8 themes.
+ * IMPORTANT: Exact hex values for 'tokyo-night' and 'cyberpunk' are preserved verbatim.
+ */
 export const COLORS = {
+  'obsidian-night': {
+    midnight: '#0B0E14',
+    panel: '#141925',
+    border: '#30384E',
+    fg: '#E2E5F0',
+    muted: '#8996AE',
+    purple: '#B49AF4',
+    violet: '#7163A0',
+    cyan: '#7DCFFF',
+    aqua: '#7DCFFF',
+    blue: '#7DCFFF',
+    orange: '#E4BD83',
+    red: '#F7768E',
+    green: '#8FD5AE',
+    yellow: '#E4BD83'
+  },
   'tokyo-night': {
     midnight: '#1a1b26',
     panel: '#24283b',
@@ -53,15 +88,96 @@ export const COLORS = {
     red: '#ff2a5f',
     green: '#73daca',
     yellow: '#fcee0a'  // Yellow
+  },
+  'midnight-aurora': {
+    midnight: '#0A1020',
+    panel: '#10182C',
+    border: '#2C426B',
+    fg: '#CBD8F5',
+    muted: '#738AB8',
+    purple: '#818CF8',
+    violet: '#5E8CE6',
+    cyan: '#5CE1E6',
+    aqua: '#6EE7B7',
+    blue: '#7AA2F7',
+    orange: '#F2C97D',
+    red: '#FB7185',
+    green: '#6EE7B7',
+    yellow: '#F2C97D'
+  },
+  'emerald-matrix': {
+    midnight: '#0A1311',
+    panel: '#101D1A',
+    border: '#2C4F47',
+    fg: '#CBE6DC',
+    muted: '#6E9689',
+    purple: '#34D399',
+    violet: '#42B883',
+    cyan: '#67E8F9',
+    aqua: '#34D399',
+    blue: '#38BDF8',
+    orange: '#EAB308',
+    red: '#F87171',
+    green: '#4ADE80',
+    yellow: '#EAB308'
+  },
+  'pure-oled': {
+    midnight: '#000000',
+    panel: '#0A0C12',
+    border: '#2F364A',
+    fg: '#D2DAF0',
+    muted: '#78829E',
+    purple: '#C4A7F7',
+    violet: '#8E7CC3',
+    cyan: '#7DCFFF',
+    aqua: '#8CE08A',
+    blue: '#7DB1FF',
+    orange: '#F0BD6E',
+    red: '#FF6B84',
+    green: '#8CE08A',
+    yellow: '#F0BD6E'
+  },
+  'porcelain-light': {
+    midnight: '#F7F8FA',
+    panel: '#FFFFFF',
+    border: '#BFC8DA',
+    fg: '#1E2433',
+    muted: '#64708A',
+    purple: '#6246EA',
+    violet: '#6D4AFF',
+    cyan: '#0284C7',
+    aqua: '#0D9488',
+    blue: '#1D4ED8',
+    orange: '#B45309',
+    red: '#BE123C',
+    green: '#15803D',
+    yellow: '#B45309'
+  },
+  'high-contrast': {
+    midnight: '#000000',
+    panel: '#0D0D0D',
+    border: '#A3A3A3',
+    fg: '#FFFFFF',
+    muted: '#BDBDBD',
+    purple: '#D8B4FE',
+    violet: '#E879F9',
+    cyan: '#67E8F9',
+    aqua: '#4ADE80',
+    blue: '#60A5FA',
+    orange: '#FACC15',
+    red: '#FF5C77',
+    green: '#4ADE80',
+    yellow: '#FACC15'
   }
 } as const;
 
 export const VALID_CURSORS: CursorShape[] = ['bar', 'vintage', 'underscore', 'filledBox', 'emptyBox'];
+export const VALID_DENSITIES: DisplayMode[] = ['standard', 'compact', 'focus', 'detailed'];
 
 export function validThemeSettings(o: any): o is ThemeSettings {
   return (
     !!o &&
-    ['tokyo-night', 'cyberpunk'].includes(o.theme) &&
+    (ALL_THEMES as readonly string[]).includes(o.theme) &&
     typeof o.font === 'string' &&
     o.font.length > 0 &&
     o.font.length < 90 &&
@@ -72,7 +188,8 @@ export function validThemeSettings(o: any): o is ThemeSettings {
     o.opacity >= 40 &&
     o.opacity <= 100 &&
     (o.animations === undefined || typeof o.animations === 'boolean') &&
-    (o.cursorShape === undefined || VALID_CURSORS.includes(o.cursorShape))
+    (o.cursorShape === undefined || VALID_CURSORS.includes(o.cursorShape)) &&
+    (o.density === undefined || VALID_DENSITIES.includes(o.density))
   );
 }
 
@@ -82,13 +199,18 @@ export function theme(): ThemeSettings {
   return { ...active };
 }
 
+export function activeTokens(): SemanticTokens {
+  return getTokens(active.theme);
+}
+
 export function setTheme(next: ThemeSettings): void {
   if (!validThemeSettings(next)) throw new Error('Theme settings invalid');
   active = {
     ...DEFAULT_THEME,
     ...next,
     animations: next.animations !== false,
-    cursorShape: next.cursorShape || 'bar'
+    cursorShape: next.cursorShape || 'bar',
+    density: next.density || 'standard'
   };
 }
 
@@ -100,7 +222,8 @@ export async function readTheme(): Promise<ThemeSettings> {
           ...DEFAULT_THEME,
           ...v,
           animations: v.animations !== false,
-          cursorShape: v.cursorShape || 'bar'
+          cursorShape: v.cursorShape || 'bar',
+          density: v.density || 'standard'
         }
       : { ...DEFAULT_THEME };
   } catch {
@@ -121,9 +244,10 @@ export async function saveTheme(v: ThemeSettings): Promise<void> {
 }
 
 export function windowsTerminalProfile(t: ThemeSettings) {
-  const p = COLORS[t.theme];
+  const p = COLORS[t.theme] || COLORS['obsidian-night'];
+  const meta = THEME_META[t.theme] || THEME_META['obsidian-night'];
   return {
-    name: t.theme === 'tokyo-night' ? 'AutoTask Tokyo Night' : 'AutoTask Cyberpunk',
+    name: meta.windowsTerminalName,
     background: p.midnight,
     foreground: p.fg,
     cursorColor: p.cyan,
@@ -142,6 +266,6 @@ export function windowsTerminalProfile(t: ThemeSettings) {
     brightBlue: p.blue,
     brightPurple: p.violet,
     brightCyan: p.aqua,
-    brightWhite: '#ffffff'
+    brightWhite: meta.isLight ? '#0F131C' : '#ffffff'
   };
 }

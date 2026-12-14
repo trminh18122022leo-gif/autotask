@@ -29,6 +29,7 @@ import {
 import type { ModelProfilesDb, ProviderId, ProviderKind } from './types.js';
 import { redactSecrets } from '../security/redact.js';
 import { paint, badge, renderSparkline, renderMeterBar } from '../ui/tokyo.js';
+import { renderQuotaBar } from '../ui/components/primitives.js';
 
 function detectProviderKeyPrefix(rawKey: string): ProviderId | undefined {
   const k = rawKey.trim();
@@ -1226,8 +1227,13 @@ export function formatQuotaReport(report: QuotaCheckReport): string {
     if (prof.results.length > 0) {
       const availMeter = renderMeterBar(availCount, prof.results.length, 12);
       const totalRpdCap = prof.results.reduce((sum, r) => sum + (r.rpdLimit || 0), 0);
-      const estCap = totalRpdCap > 0 ? totalRpdCap : Math.max(20, prof.results.length * 20);
-      const rpdMeter = renderMeterBar(prof.totalRequestsToday || 0, estCap, 12);
+      const rpdMeter = renderQuotaBar({
+        used: prof.totalRequestsToday || 0,
+        limit: totalRpdCap > 0 ? totalRpdCap : undefined,
+        width: 12,
+        unit: 'req',
+        labelWhenUnknown: 'chưa rõ tổng RPD'
+      });
       lines.push(
         `  • Sẵn sàng model : ${availMeter} (${availCount}/${prof.results.length})   ` +
         `Tải RPD hôm nay: ${rpdMeter} (${prof.totalRequestsToday || 0} req / ${(prof.totalTokensToday || 0).toLocaleString('en-US')} tok)`

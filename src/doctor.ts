@@ -14,6 +14,11 @@ import {
   renderTable
 } from './ui/tokyo.js';
 import { loadTheme } from './ui/themes.js';
+import {
+  renderCardLines,
+  renderDataTableLines,
+  renderStatusIndicator
+} from './ui/components/primitives.js';
 import { dashboardAlerts } from './ui/dashboard.js';
 import { testKeyringAccess } from './model-center/keyring.js';
 import { listAccounts } from './accounts.js';
@@ -208,19 +213,46 @@ export async function collectChecks(): Promise<Check[]> {
 
 export async function doctor(): Promise<void> {
   await loadTheme();
-  header('SYSTEM DOCTOR  /  PREFLIGHT DIAGNOSTICS');
-  renderBreadcrumb(['COMMAND DECK', 'SYSTEM DOCTOR']);
+  header('SYSTEM DOCTOR · PREFLIGHT DIAGNOSTICS');
+  renderBreadcrumb(['Command Deck', 'System', 'System Doctor']);
 
-  section('KIỂM TRA HỆ THỐNG & MÔI TRƯỜNG');
   const checks = await collectChecks();
+  const passed = checks.filter(x => x.level === 'PASS').length;
+  const warning = checks.filter(x => x.level === 'WARN').length;
+  const failed = checks.filter(x => x.level === 'FAIL').length;
 
-  const headers = ['Hạng mục', 'Kết quả', 'Chi tiết'];
-  const rows = checks.map(c => [
-    c.name,
-    c.level === 'PASS' ? '● PASS' : c.level === 'WARN' ? '● CẢNH BÁO' : '● THẤT BẠI',
-    c.detail
-  ]);
-  renderTable(headers, rows);
+  const summaryCard = renderCardLines({
+    title: 'DIAGNOSTIC SUMMARY',
+    rightTag: `${checks.length} CHECKS`,
+    tone: failed > 0 ? 'error' : warning > 0 ? 'warning' : 'success',
+    lines: [
+      `${renderStatusIndicator('success', `PASS: ${passed}`)}   ` +
+      `${renderStatusIndicator(warning > 0 ? 'warning' : 'info', `WARN: ${warning}`)}   ` +
+      `${renderStatusIndicator(failed > 0 ? 'error' : 'success', `FAIL: ${failed}`)}`
+    ]
+  });
+  console.log('');
+  for (const l of summaryCard) console.log(l);
+
+  section('CHECKLIST HỆ THỐNG & MÔI TRƯỜNG');
+  const tableLines = renderDataTableLines(
+    [
+      { header: 'Hạng mục', minWidth: 20, maxWidth: 30, priority: 1 },
+      { header: 'Kết quả', minWidth: 10, maxWidth: 14, priority: 1 },
+      { header: 'Chi tiết thực tế', minWidth: 24, maxWidth: 52, priority: 1 }
+    ],
+    checks.map(c => [
+      c.name,
+      c.level === 'PASS'
+        ? renderStatusIndicator('success', 'PASS')
+        : c.level === 'WARN'
+          ? renderStatusIndicator('warning', 'WARN')
+          : renderStatusIndicator('error', 'FAIL'),
+      c.detail
+    ]),
+    { indent: 2 }
+  );
+  for (const l of tableLines) console.log(l);
 
   // Recommendations for any warnings/failures
   const actionable = checks.filter(c => c.recommendation);
@@ -238,15 +270,12 @@ export async function doctor(): Promise<void> {
   if (!a.lastReport) warn('Chưa có báo cáo deadline; quét LMS sau khi cấu hình Browser Agent.');
 
   section('TỔNG KẾT ĐÁNH GIÁ');
-  const failed = checks.filter(x => x.level === 'FAIL').length;
-  const warning = checks.filter(x => x.level === 'WARN').length;
-
   if (failed) {
     fail(`Có ${failed} thành phần chặn chạy ứng dụng; ${warning} cảnh báo.`);
   } else if (warning) {
     warn(`Các thành phần cơ bản đạt yêu cầu với ${warning} cảnh báo cấu hình. Có thể chạy app ngay.`);
   } else {
-    success('Mọi thành phần cục bộ và phụ thuộc đều hoàn hảo!');
+    success('Mọi thành phần cục bộ và phụ thuộc đều đạt yêu cầu.');
   }
 
   close('CHẨN ĐOÁN HOÀN TẤT');

@@ -27,12 +27,19 @@ import {
 } from './tokyo.js';
 import { loadTheme, theme } from './themes.js';
 import {
+  renderQuotaIntelligenceOverviewLines,
+  renderApiKeyDetailLines,
+  renderQuotaComparisonLines
+} from './components/quota-intelligence.js';
+import { renderEmptyStateLines, renderKeyboardHintsLine } from './components/primitives.js';
+import {
   checkAllProfilesQuota,
   formatQuotaReport,
   inspectSingleApiKeySpecs,
   formatSingleKeySpecReport,
   watchAllProfilesQuota,
-  formatTokenShort
+  formatTokenShort,
+  type QuotaCheckReport
 } from '../model-center/quota-checker.js';
 import { getKeySlotTelemetrySnapshot } from '../model-center/model-router.js';
 import {
@@ -793,54 +800,101 @@ export async function viewApiKeyManager(): Promise<void> {
   }
 }
 
+// Presentation-only session cache of the latest user-triggered QuotaCheckReport (never triggers extra API calls)
+let lastSessionQuotaReport: QuotaCheckReport | null = null;
+
 // ─────────────────────────────────────────────────────────────
 // TAB Q: QUOTA & RATE LIMIT MONITOR CENTER
 // ─────────────────────────────────────────────────────────────
 export async function viewQuotaMonitor(): Promise<void> {
+  let providerFilter = 'ALL';
+  let stateFilter = 'ALL';
+  let compactMode = false;
+
   while (true) {
     const db = await readProfilesDb();
-    const profileIds = Object.keys(db.profiles || {});
-    const totalKeys = countTotalProfileKeySlots(db);
     const snap = getKeySlotTelemetrySnapshot();
 
-    header('MODEL CENTER  /  QUOTA & RATE LIMIT MONITOR');
-    renderBreadcrumb(['COMMAND DECK', 'MODEL CENTER', 'QUOTA MONITOR']);
+    header('AUTOTASK — QUOTA INTELLIGENCE CENTER');
+    renderBreadcrumb(['Command Deck', 'Model Center', 'Quota Intelligence']);
 
-    const totalReqToday = snap.reduce((s, t) => s + t.usedRpdToday, 0);
-    const totalTokToday = snap.reduce((s, t) => s + t.usedTokensToday, 0);
-    const lats = snap.map(t => t.avgLatencyMs).filter((x): x is number => typeof x === 'number' && x > 0);
-    renderPanelBox(
-      'TỔNG QUAN TELEMETRY & HẠN MỨC',
-      [
-        `Hồ sơ & Key Pool : ${paint(`${profileIds.length} profile`, 'cyan', true)} · ${paint(`${totalKeys} API key slot`, 'purple', true)}`,
-        `Tiêu thụ hôm nay : ${paint(`${totalReqToday} requests`, 'green', true)} · ${paint(`${totalTokToday.toLocaleString('en-US')} tokens`, 'aqua')}`,
-        ...(lats.length > 0 ? [`Độ trễ gần đây   : ${renderSparkline(lats.slice(-16))} (${Math.round(lats.reduce((a, b) => a + b, 0) / lats.length)}ms avg)`] : [])
-      ],
-      'cyan',
-      'LIVE TELEMETRY'
-    );
+    console.log('');
+    for (const l of renderQuotaIntelligenceOverviewLines(db, snap, lastSessionQuotaReport)) {
+      console.log(l);
+    }
 
-    section('CHẾ ĐỘ ĐO QUOTA & RATE LIMIT (THEO TỪNG KEY & MODEL)');
-    choice('1', 'Đo Tất Cả Profile & Tất Cả API Key', 'Kiểm tra mọi key slot và từng model của mỗi key (mọi provider)');
-    choice('2', 'Quét TOÀN BỘ Model của Tất Cả Key (Full Catalog)', 'Kiểm tra mọi model hỗ trợ chat trên từng API key');
+    if (lastSessionQuotaReport) {
+      section(`BẢNG SO SÁNH QUOTA THEO KEY × MODEL (Lọc: ${providerFilter} / ${stateFilter} · ${compactMode ? 'COMPACT' : 'DETAILED'})`);
+      for (const l of renderQuotaComparisonLines(lastSessionQuotaReport, {
+        providerFilter,
+        stateFilter,
+        compact: compactMode
+      })) {
+        console.log(l);
+      }
+    }
+
+    section('CHẾ ĐỘ ĐO LIVE & PHÂN TÍCH QUOTA');
+    choice('1', 'Đo Tất Cả Profile & Tất Cả API Key', 'Chạy probe live mọi key slot và từng model (mọi provider)');
+    choice('2', 'Quét TOÀN BỘ Model của Tất Cả Key (Full Catalog)', 'Kiểm tra toàn bộ model hỗ trợ chat trên từng API key');
     choice('3', 'Đo Riêng 1 Profile (Mọi Key Slot của Profile)', 'Chọn theo STT hoặc Profile ID');
-    choice('4', 'Đo 1 API Key Dán Trực Tiếp', 'Kiểm tra key bất kỳ không cần lưu');
+    choice('4', 'Đo 1 API Key Dán Trực Tiếp', 'Kiểm tra key bất kỳ không cần lưu vào keyring');
     choice('5', 'Live Watch Dashboard (Tự làm mới tại chỗ)', 'Theo dõi liên tục khi chờ reset RPM / RPD');
+    choice('6', 'Xem Chi Tiết 1 API Key Slot', 'Hiển thị masked key, quota scope, local telemetry & probe gần nhất');
+    choice('F', `Lọc hiển thị bảng so sánh (${providerFilter} / ${stateFilter})`, 'Chỉ lọc hiển thị — không gửi thêm API request');
+    choice('V', `Đổi chế độ hiển thị (${compactMode ? 'Compact' : 'Detailed'})`, 'Chuyển gọn/chi tiết cho terminal hẹp hoặc rộng');
     choice('0', 'Quay lại');
 
-    const cmd = await promptInput('Lựa chọn (0–5)');
+    const cmd = (await promptInput('Lựa chọn (0–6, F, V)')).toUpperCase();
     if (cmd === '0') break;
+
+    if (cmd === 'F') {
+      providerFilter = (await promptInput('Lọc Provider (ALL, gemini, openai, groq, anthropic, custom)', 'ALL')).trim() || 'ALL';
+      stateFilter = (await promptInput('Lọc trạng thái (ALL, AVAILABLE, DAILY_EXHAUSTED, RPM_TPM_LIMITED, NOT_FOUND)', 'ALL')).trim().toUpperCase() || 'ALL';
+      continue;
+    }
+    if (cmd === 'V') {
+      compactMode = !compactMode;
+      continue;
+    }
+    if (cmd === '6') {
+      const target = await promptPickProfile(db, 'Chọn Profile để xem chi tiết API Key Slot');
+      if (target && db.profiles[target]) {
+        const slots = getProfileKeySlots(target, db.profiles[target]);
+        const slotRaw = slots.length > 1
+          ? await promptInput(`Chọn STT Key Slot (1-${slots.length}) hoặc Slot ID`, '1')
+          : slots[0];
+        const chosenSlot = resolveChoiceByIndexOrId(slotRaw, slots) || slots[0];
+        const probeSummary = lastSessionQuotaReport?.profiles.find(
+          p => p.profileId === target && (p.keySlot || p.profileId) === chosenSlot
+        );
+        console.log('');
+        for (const l of renderApiKeyDetailLines({
+          profileId: target,
+          profile: db.profiles[target],
+          slotId: chosenSlot,
+          telemetry: snap,
+          probeSummary
+        })) {
+          console.log(l);
+        }
+        await promptInput('Nhấn Enter để tiếp tục', '');
+      }
+      continue;
+    }
 
     if (cmd === '1') {
       const rep = await withSpinner('Đang đo live quota & rate limit từng model của từng API key...', () =>
         checkAllProfilesQuota()
       );
+      lastSessionQuotaReport = rep;
       console.log('\n' + formatQuotaReport(rep) + '\n');
       await promptInput('Nhấn Enter để tiếp tục', '');
     } else if (cmd === '2') {
       const rep = await withSpinner('Đang quét toàn bộ catalog model trên từng API key...', () =>
         checkAllProfilesQuota({ includeAllListedModels: true })
       );
+      lastSessionQuotaReport = rep;
       console.log('\n' + formatQuotaReport(rep) + '\n');
       await promptInput('Nhấn Enter để tiếp tục', '');
     } else if (cmd === '3') {
@@ -850,6 +904,7 @@ export async function viewQuotaMonitor(): Promise<void> {
         const rep = await withSpinner(`Đang đo quota từng key/model của "${target}"...`, () =>
           checkAllProfilesQuota({ profileId: target, includeAllListedModels: fullAns })
         );
+        lastSessionQuotaReport = rep;
         console.log('\n' + formatQuotaReport(rep) + '\n');
         await promptInput('Nhấn Enter để tiếp tục', '');
       }
@@ -1109,42 +1164,41 @@ export async function addNewModelWizard(presetProvider?: ProviderId, presetModel
 }
 
 // ─────────────────────────────────────────────────────────────
-// MAIN MODEL CENTER MENU
+// MAIN MODEL CENTER MENU — AUTOTASK QUOTA INTELLIGENCE CENTER
 // ─────────────────────────────────────────────────────────────
 export async function runModelCenter(): Promise<void> {
   await loadTheme();
+  let filterProvider = 'ALL';
+
   while (true) {
     const db = await readProfilesDb();
     const snap = getKeySlotTelemetrySnapshot();
     const profileIds = Object.keys(db.profiles || {});
-    const totalKeys = countTotalProfileKeySlots(db);
-    const totalReqToday = snap.reduce((s, t) => s + t.usedRpdToday, 0);
-    const totalTokToday = snap.reduce((s, t) => s + t.usedTokensToday, 0);
-    const coolingNow = snap.filter(t => t.cooldownRemainingMs > 0).length;
 
-    header('MODEL CENTER  /  AI MANAGEMENT CONSOLE');
-    renderBreadcrumb(['COMMAND DECK', 'MODEL CENTER']);
+    header('AUTOTASK — QUOTA INTELLIGENCE CENTER');
+    renderBreadcrumb(['Command Deck', 'Intelligence', 'Model Center']);
 
-    const routePlan = getRoutePlan(db);
-    const primaryLabel = routePlan.primary
-      ? `${routePlan.primary} (${db.profiles[routePlan.primary]?.model || 'model'})`
-      : 'CHƯA CẤU HÌNH';
+    console.log('');
+    for (const l of renderQuotaIntelligenceOverviewLines(db, snap, lastSessionQuotaReport)) {
+      console.log(l);
+    }
 
-    renderPanelBox(
-      'TỔNG QUAN HỆ THỐNG AI & KEY POOL',
-      [
-        `Model chính  : ${paint(primaryLabel, routePlan.primary ? 'green' : 'red', true)}`,
-        `Hồ sơ & Keys : ${paint(`${profileIds.length} profile(s)`, 'cyan', true)} · ${paint(`${totalKeys} API key slot(s)`, 'purple', true)} · ${paint(`${routePlan.fallbacks.length} fallback(s)`, routePlan.fallbacks.length ? 'aqua' : 'orange')}`,
-        `Tải hôm nay  : ${renderMeterBar(totalReqToday, Math.max(20, totalKeys * 20), 14)}  (${totalReqToday} req / ${formatTokenShort(totalTokToday)} tok${coolingNow > 0 ? ` · ${coolingNow} slot đang chờ` : ''})`
-      ],
-      theme().theme === 'cyberpunk' ? 'cyan' : 'purple',
-      totalKeys > 0 ? `${totalKeys} KEYS` : 'NO KEY'
-    );
+    const filteredIds = filterProvider === 'ALL'
+      ? profileIds
+      : profileIds.filter(id => db.profiles[id].provider.toLowerCase() === filterProvider.toLowerCase());
 
-    if (profileIds.length > 0) {
+    if (profileIds.length === 0) {
+      console.log('');
+      for (const l of renderEmptyStateLines(
+        'Chưa có model profile nào được cấu hình',
+        'Thêm profile từ Catalog hoặc nhập API key để bắt đầu sử dụng và theo dõi quota.',
+        'Chọn [A] My Models hoặc [B] Available Models để tạo profile đầu tiên.'
+      )) console.log(l);
+    } else {
+      section(`CONFIGURED PROFILES (${filteredIds.length}/${profileIds.length}${filterProvider !== 'ALL' ? ` · Filter: ${filterProvider}` : ''})`);
       renderTable(
         ['#', 'Profile ID', 'Provider', 'Model', 'Keys', 'Trạng thái', 'Mặc định'],
-        profileIds.map((id, i) => {
+        filteredIds.map((id, i) => {
           const p = db.profiles[id];
           return [
             `[${i + 1}]`,
@@ -1165,14 +1219,20 @@ export async function runModelCenter(): Promise<void> {
     choice('C', 'Model Details', 'Xem chi tiết Vision, Context Window, Key Slots & Telemetry');
     choice('D', 'API Key Manager', 'Quản lý xoay vòng nhiều API key trong Windows Credential Vault');
     choice('K', 'Thêm API Key vào Profile', 'Gắn nhanh 1 hoặc nhiều API key mới cho profile bất kỳ');
-    choice('Q', 'Quota & Rate Limit Monitor', 'Đo live RPM / TPM / RPD cho từng model của mỗi API key');
+    choice('Q', 'Quota Intelligence & Live Monitor', 'So sánh Key × Model, xem chi tiết Key & đo live RPM/TPM/RPD');
     choice('E', 'Model Routing', 'Thiết lập model chính và chuỗi fallback tự động');
     choice('F', 'Test Connection', 'Gửi ping test tối thiểu, đo latency & chẩn đoán lỗi');
+    choice('P', `Lọc hiển thị theo Provider (hiện: ${filterProvider})`, 'Chỉ lọc bảng hiển thị — không đổi routing');
     choice('0', 'Quay lại Command Deck');
 
-    const sel = (await promptInput('Chọn phân hệ (A–F, K, Q hoặc 0)')).toUpperCase();
+    console.log('\n  ' + renderKeyboardHintsLine([['A–F/K/Q/P', 'Chọn mục'], ['0', 'Quay lại']]));
+    const sel = (await promptInput('Chọn phân hệ (A–F, K, Q, P hoặc 0)')).toUpperCase();
     if (sel === '0') break;
 
+    if (sel === 'P') {
+      filterProvider = (await promptInput('Lọc Provider (ALL, gemini, openai, groq, anthropic, custom)', 'ALL')).trim() || 'ALL';
+      continue;
+    }
     if (sel === 'A' || sel === '1') await viewMyModels();
     else if (sel === 'B' || sel === '2') await viewAvailableModels();
     else if (sel === 'C' || sel === '3') {
@@ -1186,7 +1246,7 @@ export async function runModelCenter(): Promise<void> {
     else if (sel === 'Q') await viewQuotaMonitor();
     else if (sel === 'E' || sel === '5') await viewModelRouting();
     else if (sel === 'F' || sel === '6') await testAllConnections();
-    else warn('Lựa chọn không hợp lệ; vui lòng nhập A, B, C, D, E, F, K, Q hoặc 0.');
+    else warn('Lựa chọn không hợp lệ; vui lòng nhập A, B, C, D, E, F, K, Q, P hoặc 0.');
   }
 }
 

@@ -1,37 +1,37 @@
-/** Interactive Task Queue Command Center.
- * Provides real-time job monitoring, step tracking, pause/resume, retry, and checkpoint inspector.
+/** Interactive Task Queue Command Center — Obsidian Night UI.
+ * Presentation-only filter/sort controls never alter underlying queue or checkpoint execution order.
  */
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
-import { readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   header,
   section,
   choice,
   entry,
-  info,
-  success,
   warn,
-  fail,
-  close,
   renderBreadcrumb,
-  renderTable,
   renderErrorCard,
   toast,
   pill
 } from './tokyo.js';
-import { loadTheme } from './themes.js';
+import { loadTheme, activeTokens } from './themes.js';
+import {
+  renderDataTableLines,
+  renderEmptyStateLines,
+  renderCardLines,
+  renderStatusIndicator
+} from './components/primitives.js';
+import { styleFg } from './design-system/capabilities.js';
 import {
   listAllCheckpoints,
   loadCheckpoint,
   saveCheckpoint,
   clearCheckpoint,
-  type TaskCheckpoint,
   type ExtendedJobStatus
 } from '../task-manager.js';
-import { QueueStore, type QueueState, type JobState } from '../desktop-queue.js';
+import { QueueStore } from '../desktop-queue.js';
 import type { AppConfig } from '../types.js';
 
 async function promptInput(msg: string, def = ''): Promise<string> {
@@ -47,11 +47,13 @@ async function promptInput(msg: string, def = ''): Promise<string> {
 
 export async function runTaskQueueCli(): Promise<void> {
   await loadTheme();
-  while (true) {
-    header('TASK QUEUE  /  JOB MANAGEMENT');
-    renderBreadcrumb(['COMMAND DECK', 'TASK QUEUE']);
+  let filterStatus = 'ALL';
+  let sortMode: 'original' | 'priority' | 'status' = 'original';
 
-    // Load tasks from both browser config and desktop queue and checkpoints
+  while (true) {
+    header('TASK QUEUE · JOB MANAGEMENT');
+    renderBreadcrumb(['Command Deck', 'Workspace', 'Task Queue']);
+
     const checkpoints = await listAllCheckpoints();
     const cpMap = new Map(checkpoints.map(cp => [cp.taskId, cp]));
 
@@ -63,7 +65,6 @@ export async function runTaskQueueCli(): Promise<void> {
     const store = new QueueStore(resolve('.private', 'desktop-queue.json'));
     const desktopQueue = await store.load();
 
-    // Consolidate jobs
     const allJobs: {
       id: string;
       type: 'BROWSER' | 'DESKTOP';
@@ -76,11 +77,11 @@ export async function runTaskQueueCli(): Promise<void> {
       error?: string;
     }[] = [];
 
-    // Browser tasks
     if (browserConfig && Array.isArray(browserConfig.tasks)) {
       for (const t of browserConfig.tasks) {
         const cp = cpMap.get(t.id);
-        const host = new URL(t.url).hostname;
+        let host = t.url;
+        try { host = new URL(t.url).hostname; } catch {}
         allJobs.push({
           id: t.id,
           type: 'BROWSER',
@@ -95,7 +96,6 @@ export async function runTaskQueueCli(): Promise<void> {
       }
     }
 
-    // Desktop queue jobs
     if (desktopQueue && Array.isArray(desktopQueue.jobs)) {
       for (const j of desktopQueue.jobs) {
         const cp = cpMap.get(j.id);
@@ -113,40 +113,98 @@ export async function runTaskQueueCli(): Promise<void> {
       }
     }
 
-    section('DANH SÁCH TÁC VỤ (WORK QUEUE)');
+    const tok = activeTokens();
+    const runningCount = allJobs.filter(j => j.status === 'RUNNING').length;
+    const pendingCount = allJobs.filter(j => j.status === 'PENDING').length;
+    const failedCount = allJobs.filter(j => j.status === 'FAILED').length;
+    const doneCount = allJobs.filter(j => j.status === 'COMPLETED').length;
+
+    const summaryCard = renderCardLines({
+      title: 'QUEUE SUMMARY',
+      rightTag: `VIEW: ${filterStatus} · SORT: ${sortMode.toUpperCase()}`,
+      tone: failedCount > 0 ? 'warning' : 'default',
+      lines: [
+        `${renderStatusIndicator('running', `${runningCount} running`)}   ` +
+        `${renderStatusIndicator('pending', `${pendingCount} pending`)}   ` +
+        `${renderStatusIndicator('completed', `${doneCount} completed`)}   ` +
+        `${renderStatusIndicator(failedCount > 0 ? 'error' : 'info', `${failedCount} failed`)}`,
+        styleFg('Chế độ lọc/sắp xếp chỉ thay đổi hiển thị, không thay đổi thứ tự thực thi hàng đợi.', tok.textMuted)
+      ]
+    });
+    console.log('');
+    for (const l of summaryCard) console.log(l);
+
+    // Presentation-only filter & sort (never mutates underlying queue/checkpoint data)
+    let viewJobs = filterStatus === 'ALL'
+      ? [...allJobs]
+      : allJobs.filter(j => String(j.status).toUpperCase() === filterStatus);
+    if (sortMode === 'priority') {
+      viewJobs.sort((a, b) => a.priority - b.priority);
+    } else if (sortMode === 'status') {
+      viewJobs.sort((a, b) => String(a.status).localeCompare(String(b.status)));
+    }
+
+    section(`DANH SÁCH TÁC VỤ (${viewJobs.length}/${allJobs.length})`);
     if (!allJobs.length) {
-      info('Hiện chưa có tác vụ nào trong hàng đợi.');
-      info('Bạn có thể cấu hình thêm tác vụ trong Setup Wizard hoặc LMS Discovery.');
+      for (const l of renderEmptyStateLines(
+        'Chưa có tác vụ nào trong hàng đợi',
+        'Hiện không có tác vụ trình duyệt hoặc desktop nào được lên lịch.',
+        'Dùng Setup Wizard ([11]) hoặc LMS Discovery ([3]) để tạo cấu hình tác vụ.'
+      )) console.log(l);
     } else {
-      const headers = ['Task ID', 'Loại', 'Trạng thái', 'Tiến độ', 'Website / Nền tảng', 'Model', 'Ưu tiên'];
-      const rows = allJobs.map(j => [
-        j.id,
-        j.type,
-        j.status,
-        j.steps,
-        j.website,
-        j.model,
-        `P${j.priority}`
-      ]);
-      renderTable(headers, rows);
+      const tableLines = renderDataTableLines(
+        [
+          { header: 'Task ID', minWidth: 12, maxWidth: 24, priority: 1 },
+          { header: 'Loại', minWidth: 8, maxWidth: 10, priority: 2 },
+          { header: 'Trạng thái', minWidth: 12, maxWidth: 18, priority: 1 },
+          { header: 'Tiến độ', align: 'right', minWidth: 8, maxWidth: 12, priority: 1 },
+          { header: 'Nền tảng', minWidth: 14, maxWidth: 26, priority: 2 },
+          { header: 'Model', minWidth: 10, maxWidth: 20, priority: 3 },
+          { header: 'Ưu tiên', align: 'right', minWidth: 7, maxWidth: 9, priority: 3 }
+        ],
+        viewJobs.map(j => [
+          j.id,
+          j.type,
+          pill(j.status),
+          j.steps,
+          j.website,
+          j.model,
+          `P${j.priority}`
+        ]),
+        { indent: 2, emptyMessage: `Không có tác vụ khớp bộ lọc "${filterStatus}".` }
+      );
+      for (const l of tableLines) console.log(l);
     }
 
     section('THAO TÁC QUẢN LÝ');
-    choice('1', 'Xem Chi Tiết Tác Vụ & Checkpoint', 'Xem chi tiết câu hỏi, thời gian thực thi & nguyên nhân lỗi');
+    choice('1', 'Xem Chi Tiết Tác Vụ & Checkpoint', 'Xem câu hỏi, thời gian thực thi & nguyên nhân lỗi');
     choice('2', 'Tiếp Tục Tác Vụ (Resume from Checkpoint)', 'Khôi phục và chạy tiếp tác vụ từ điểm dừng');
     choice('3', 'Thử Lại Tác Vụ (Retry Failed Task)', 'Đặt lại trạng thái PENDING để chạy lại');
     choice('4', 'Tạm Dừng Tác Vụ (Pause Task)', 'Chuyển sang trạng thái PAUSED');
-    choice('5', 'Dọn Dẹp Checkpoint Đã Xong (Clear Completed)', 'Xóa các checkpoint của tác vụ đã xong');
+    choice('5', 'Dọn Dẹp Checkpoint Đã Xong (Clear Completed)', 'Xóa các checkpoint của tác vụ đã hoàn thành');
+    choice('F', `Lọc hiển thị theo trạng thái (hiện: ${filterStatus})`, 'Chỉ lọc hiển thị: ALL / PENDING / RUNNING / PAUSED / COMPLETED / FAILED');
+    choice('S', `Sắp xếp hiển thị (hiện: ${sortMode})`, 'Chỉ đổi thứ tự bảng: original / priority / status');
     choice('0', 'Quay lại', 'Trở về Command Deck');
 
-    const sel = await promptInput('Lựa chọn (0–5)');
+    const sel = (await promptInput('Lựa chọn (0–5, F, S)')).toUpperCase();
     if (sel === '0') break;
+
+    if (sel === 'F') {
+      const f = (await promptInput('Trạng thái lọc (ALL, PENDING, RUNNING, PAUSED, COMPLETED, FAILED)', 'ALL')).toUpperCase();
+      filterStatus = f || 'ALL';
+      continue;
+    }
+    if (sel === 'S') {
+      const order: Array<'original' | 'priority' | 'status'> = ['original', 'priority', 'status'];
+      sortMode = order[(order.indexOf(sortMode) + 1) % order.length];
+      continue;
+    }
 
     if (sel === '1') {
       const tId = await promptInput('Nhập Task ID muốn xem');
       const cp = await loadCheckpoint(tId);
       if (cp) {
-        section(`CHI TIẾT CHECKPOINT: ${tId}`);
+        section(`CHI TIẾT CHECKPOINT · ${tId}`);
         entry('STATUS', cp.status, cp.status === 'COMPLETED' ? 'green' : cp.status === 'FAILED' ? 'red' : 'orange');
         entry('URL', cp.url, 'cyan');
         entry('QUESTIONS', `${cp.questionsFilled}/${cp.questionsFound}`, 'aqua');
@@ -170,7 +228,7 @@ export async function runTaskQueueCli(): Promise<void> {
       if (cp) {
         cp.status = 'PENDING';
         await saveCheckpoint(cp);
-        toast('success', `Tác vụ "${tId}" đã được đưa trở lại trạng thái PENDING để tiếp tục!`);
+        toast('success', `Tác vụ "${tId}" đã được đưa trở lại trạng thái PENDING để tiếp tục.`);
       } else {
         warn('Không tìm thấy checkpoint');
       }
@@ -182,7 +240,7 @@ export async function runTaskQueueCli(): Promise<void> {
         cp.error = undefined;
         cp.cause = undefined;
         await saveCheckpoint(cp);
-        toast('success', `Đã reset trạng thái tác vụ "${tId}" về PENDING!`);
+        toast('success', `Đã reset trạng thái tác vụ "${tId}" về PENDING.`);
       } else {
         warn('Không tìm thấy tác vụ');
       }
@@ -200,7 +258,7 @@ export async function runTaskQueueCli(): Promise<void> {
           await clearCheckpoint(cp.taskId);
         }
       }
-      toast('success', 'Đã dọn dẹp các checkpoint đã hoàn thành!');
+      toast('success', 'Đã dọn dẹp các checkpoint đã hoàn thành.');
     }
   }
 }

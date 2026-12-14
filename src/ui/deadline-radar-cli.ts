@@ -1,25 +1,27 @@
-/** Interactive Deadline Radar Terminal Console. */
+/** Interactive Deadline Radar Terminal Console — Obsidian Night UI.
+ * Displays strictly truthful urgency statuses derived from existing stored reports.
+ */
 import { createInterface } from 'node:readline/promises';
 import { stdin, stdout } from 'node:process';
 import {
   header,
   section,
-  choice,
-  entry,
-  info,
-  warn,
-  close,
-  renderBreadcrumb,
-  renderTable
+  renderBreadcrumb
 } from './tokyo.js';
 import { loadTheme } from './themes.js';
+import {
+  renderCardLines,
+  renderDataTableLines,
+  renderEmptyStateLines,
+  renderStatusIndicator
+} from './components/primitives.js';
 import { recentReports, deadlineSeverity } from './dashboard.js';
 import type { Deadline } from '../types.js';
 
 export async function runDeadlineRadarCli(): Promise<void> {
   await loadTheme();
-  header('DEADLINE RADAR  /  THEO DÕI HẠN NỘP');
-  renderBreadcrumb(['COMMAND DECK', 'DEADLINE RADAR']);
+  header('DEADLINE RADAR · HẠN NỘP THỰC TẾ');
+  renderBreadcrumb(['Command Deck', 'Organization', 'Deadline Radar']);
 
   const reports = await recentReports(10);
   const rawDeadlines: Deadline[] = [];
@@ -27,7 +29,6 @@ export async function runDeadlineRadarCli(): Promise<void> {
     rawDeadlines.push(...(r.report.deadlines || []));
   }
 
-  // Deduplicate deadlines by source + dueAt + label
   const dedupMap = new Map<string, Deadline>();
   for (const d of rawDeadlines) {
     const key = `${d.source}|${d.dueAt}|${d.label}`;
@@ -37,7 +38,6 @@ export async function runDeadlineRadarCli(): Promise<void> {
   }
   const allDeadlines = Array.from(dedupMap.values());
 
-  // Recompute relative hours
   const now = Date.now();
   const processed = allDeadlines.map(d => {
     const target = Date.parse(d.dueAt);
@@ -50,7 +50,6 @@ export async function runDeadlineRadarCli(): Promise<void> {
     };
   });
 
-  // Sort: overdue first, then urgent, then soon, then future
   const severityOrder = { overdue: 0, urgent: 1, soon: 2, future: 3, unknown: 4 };
   processed.sort((a, b) => {
     const diff = (severityOrder[a.severity] ?? 5) - (severityOrder[b.severity] ?? 5);
@@ -61,37 +60,60 @@ export async function runDeadlineRadarCli(): Promise<void> {
   const overdueCount = processed.filter(d => d.severity === 'overdue').length;
   const urgentCount = processed.filter(d => d.severity === 'urgent').length;
   const soonCount = processed.filter(d => d.severity === 'soon').length;
+  const unknownCount = processed.filter(d => d.severity === 'unknown').length;
 
-  section('TỔNG QUAN TÌNH TRẠNG DEADLINE');
-  entry('QUÁ HẠN (OVERDUE)', `${overdueCount} bài`, overdueCount ? 'red' : 'green');
-  entry('HẠN CHÓT ≤ 24H (KHẨN CẤP)', `${urgentCount} bài`, urgentCount ? 'orange' : 'green');
-  entry('HẠN CHÓT ≤ 72H (SẮP TỚI)', `${soonCount} bài`, 'cyan');
-  entry('TỔNG SỐ DEADLINE ĐÃ QUÉT', `${processed.length} bài`, 'purple');
+  const summaryCard = renderCardLines({
+    title: 'DEADLINE SUMMARY',
+    rightTag: `${processed.length} ITEMS`,
+    tone: overdueCount > 0 ? 'error' : urgentCount > 0 ? 'warning' : 'default',
+    lines: [
+      `${renderStatusIndicator(overdueCount > 0 ? 'error' : 'success', `Quá hạn: ${overdueCount}`)}   ` +
+      `${renderStatusIndicator(urgentCount > 0 ? 'warning' : 'success', `≤ 24h: ${urgentCount}`)}   ` +
+      `${renderStatusIndicator('info', `≤ 72h: ${soonCount}`)}   ` +
+      `${renderStatusIndicator('unknown', `Không rõ: ${unknownCount}`)}`
+    ]
+  });
+  console.log('');
+  for (const l of summaryCard) console.log(l);
 
   section('CHI TIẾT DANH SÁCH DEADLINE');
   if (!processed.length) {
-    info('Chưa có dữ liệu deadline nào được lưu.');
-    info('Hãy chạy LMS Discovery hoặc Browser Agent để tự động quét deadline từ các trang môn học.');
+    for (const l of renderEmptyStateLines(
+      'Chưa có dữ liệu deadline nào được lưu',
+      'Deadline Radar hiển thị hạn nộp trích xuất từ các báo cáo trong thư mục reports/.',
+      'Chạy LMS Discovery ([3]) hoặc Browser Agent ([1]) để quét hạn nộp từ các môn học.'
+    )) console.log(l);
   } else {
-    const headers = ['Mức độ', 'Tên bài tập / Hoạt động', 'Thời hạn (Due At)', 'Còn lại', 'Nguồn'];
-    const rows = processed.map(d => {
-      const sevLabel =
-        d.severity === 'overdue'
-          ? '● QUÁ HẠN'
-          : d.severity === 'urgent'
-          ? '● KHẨN CẤP'
-          : d.severity === 'soon'
-          ? '● SẮP TỚI'
-          : '● TƯƠNG LAI';
-      const rem =
-        d.remainingHours === null
-          ? 'Không rõ'
-          : d.remainingHours < 0
-          ? `Quá ${Math.abs(Math.round(d.remainingHours))}h`
-          : `${Math.round(d.remainingHours)}h (${Math.round((d.remainingHours / 24) * 10) / 10} ngày)`;
-      return [sevLabel, d.label, d.dueAt, rem, d.source];
-    });
-    renderTable(headers, rows);
+    const tableLines = renderDataTableLines(
+      [
+        { header: 'Mức độ', minWidth: 12, maxWidth: 16, priority: 1 },
+        { header: 'Hoạt động / Bài tập', minWidth: 20, maxWidth: 38, priority: 1 },
+        { header: 'Thời hạn (Due At)', minWidth: 16, maxWidth: 22, priority: 2 },
+        { header: 'Còn lại', align: 'right', minWidth: 12, maxWidth: 18, priority: 1 },
+        { header: 'Nguồn', minWidth: 12, maxWidth: 24, priority: 3 }
+      ],
+      processed.map(d => {
+        const sevLabel =
+          d.severity === 'overdue'
+            ? renderStatusIndicator('error', 'QUÁ HẠN')
+            : d.severity === 'urgent'
+            ? renderStatusIndicator('warning', 'KHẨN CẤP')
+            : d.severity === 'soon'
+            ? renderStatusIndicator('info', 'SẮP TỚI')
+            : d.severity === 'future'
+            ? renderStatusIndicator('available', 'TƯƠNG LAI')
+            : renderStatusIndicator('unknown', 'KHÔNG RÕ');
+        const rem =
+          d.remainingHours === null
+            ? 'Không rõ'
+            : d.remainingHours < 0
+            ? `Quá ${Math.abs(Math.round(d.remainingHours))}h`
+            : `${Math.round(d.remainingHours)}h (${Math.round((d.remainingHours / 24) * 10) / 10}d)`;
+        return [sevLabel, d.label, d.dueAt, rem, d.source];
+      }),
+      { indent: 2 }
+    );
+    for (const l of tableLines) console.log(l);
   }
 
   const cli = createInterface({ input: stdin, output: stdout });

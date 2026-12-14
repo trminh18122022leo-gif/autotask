@@ -1,0 +1,23 @@
+{
+  "name": "AutoTask Obsidian Night",
+  "background": "#0B0E14",
+  "foreground": "#E2E5F0",
+  "cursorColor": "#7DCFFF",
+  "selectionBackground": "#28243B",
+  "black": "#0B0E14",
+  "red": "#F7768E",
+  "green": "#8FD5AE",
+  "yellow": "#E4BD83",
+  "blue": "#7DCFFF",
+  "purple": "#B49AF4",
+  "cyan": "#7DCFFF",
+  "white": "#E2E5F0",
+  "brightBlack": "#30384E",
+  "brightRed": "#F7768E",
+  "brightGreen": "#8FD5AE",
+  "brightYellow": "#E4BD83",
+  "brightBlue": "#7DCFFF",
+  "brightPurple": "#7163A0",
+  "brightCyan": "#7DCFFF",
+  "brightWhite": "#E2E5F0"
+}
