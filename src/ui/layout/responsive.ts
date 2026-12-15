@@ -35,8 +35,27 @@ export function stripAnsi(text: string): string {
   return stripVTControlCharacters(text);
 }
 
-/** Terminal cell display width supporting ANSI escapes, Vietnamese combining marks, CJK wide chars, and emoji. */
+const WIDTH_CACHE_MAX = 4096;
+const widthCache = new Map<string, number>();
+
+/** Fast check for printable ASCII without ANSI escapes. */
+function isPlainPrintableAscii(text: string): boolean {
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x20 || c > 0x7e) return false;
+  }
+  return true;
+}
+
+/** Terminal cell display width supporting ANSI escapes, Vietnamese combining marks, CJK wide chars, and emoji.
+ * Memoized with a bounded 4096-entry cache + O(1) printable-ASCII fast path for fluid TUI rendering.
+ */
 export function displayWidth(text: string): number {
+  if (!text) return 0;
+  if (isPlainPrintableAscii(text)) return text.length;
+  const cached = widthCache.get(text);
+  if (cached !== undefined) return cached;
+
   const clean = stripAnsi(text);
   let w = 0;
   for (const ch of clean) {
@@ -70,7 +89,20 @@ export function displayWidth(text: string): number {
       w += 1;
     }
   }
+  if (widthCache.size >= WIDTH_CACHE_MAX) {
+    // Evict oldest quarter to stay bounded with minimal churn
+    let drop = Math.floor(WIDTH_CACHE_MAX / 4);
+    for (const k of widthCache.keys()) {
+      widthCache.delete(k);
+      if (--drop <= 0) break;
+    }
+  }
+  widthCache.set(text, w);
   return w;
+}
+
+export function clearDisplayWidthCache(): void {
+  widthCache.clear();
 }
 
 export function clipText(text: string, maxCols: number, ellipsis = '…'): string {

@@ -273,7 +273,7 @@ function renderModelCenterView(state: TuiState, width: number, bgHex: string): s
   lines.push(sectionTitle('Model center', `${profileIds.length} profile(s) · ${state.data.totalKeySlots} key slot(s)`, width, bgHex));
   lines.push(hr(width, bgHex));
   lines.push(`  ${span('Routing:', tok.textMuted, { restoreBgHex: bgHex })} ${span(route.primary || 'None', tok.statusSuccess, { bold: true, restoreBgHex: bgHex })}${route.fallbacks.length ? span(`  ${ic.nav}  ${route.fallbacks.join(` ${ic.nav} `)}`, tok.textSecondary, { restoreBgHex: bgHex }) : span('  (no fallbacks)', tok.textMuted, { restoreBgHex: bgHex })}`);
-  lines.push(`  ${span('[q] Quota · [t] Test selected · [a] Add key · [m] Full Model Center', tok.textMuted, { restoreBgHex: bgHex })}`);
+  lines.push(`  ${span('[s] Model Studio · [q] Quota · [t] Test · [a] Add key · [m] Wizard', tok.textMuted, { restoreBgHex: bgHex })}`);
   lines.push('');
 
   if (profileIds.length === 0) {

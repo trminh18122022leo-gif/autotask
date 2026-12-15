@@ -80,6 +80,18 @@ export interface TuiQuotaState {
   scrollOffset: number;
 }
 
+export type ModelStudioCategory = 'all' | 'auto' | 'flash' | 'lite' | 'pro' | 'text' | 'other';
+
+export interface TuiModelStudioState {
+  active: boolean;
+  focusZone: 'search' | 'categories' | 'list';
+  searchQuery: string;
+  activeCategory: ModelStudioCategory;
+  selectedIdx: number;
+  scrollOffset: number;
+  narrowDetailOpen: boolean;
+  pendingPrompt?: string;
+}
 export interface TuiPaletteState {
   open: boolean;
   query: string;
@@ -150,6 +162,7 @@ export interface TuiState {
   historyIdx: number;
   // Overlays / specialized views
   accountSelector: TuiAccountSelectorState;
+  modelStudio: TuiModelStudioState;
   quota: TuiQuotaState;
   palette: TuiPaletteState;
   helpOpen: boolean;

@@ -52,7 +52,18 @@ import { header, close, preview, introAnimation } from '../src/ui/tokyo.js';
 import type { QuotaCheckReport } from '../src/model-center/quota-checker.js';
 import { createInitialTuiState } from '../src/ui/tui/app.js';
 import { getCommandSuggestion, renderTuiFrame } from '../src/ui/tui/layout.js';
-import { clipAnsi, stripFrameAnsi, surfaceSlice } from '../src/ui/tui/screen.js';
+import {
+  PanelMemoCache,
+  clipAnsi,
+  computeDiffPayload,
+  stripFrameAnsi,
+  surfaceSlice
+} from '../src/ui/tui/screen.js';
+import { FocusManager, computeWindowRange } from '../src/ui/tui/components.js';
+import {
+  buildModelStudioEntries,
+  filterModelStudioEntries
+} from '../src/ui/tui/views/model-studio.js';
 import { buildSavedUrlEntriesForAccount } from '../src/ui/tui/views/account-selector.js';
 import { buildQuotaMatrixRows } from '../src/ui/tui/views/quota-view.js';
 import { TUI_NAV_ITEMS, type TuiDataSnapshot } from '../src/ui/tui/types.js';
@@ -638,4 +649,122 @@ test('TUI-05: clipAnsi and surfaceSlice preserve exact display width for Vietnam
     if (oldForce === undefined) delete process.env.FORCE_COLOR; else process.env.FORCE_COLOR = oldForce;
     if (oldNo === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = oldNo;
   }
+});
+
+test('V3-01: Model Studio renders split-pane across all 5 resolutions with exact cell geometry and zero NO_COLOR leaks', () => {
+  const oldNo = process.env.NO_COLOR;
+  try {
+    process.env.NO_COLOR = '1';
+    const ctx = createAgentContext({ headless: true });
+    const snap = buildMockTuiSnapshot();
+    const state = createInitialTuiState(snap, ctx, { openAccountSelectorOnStart: false });
+    state.quota.lastReport = buildMockQuotaReport();
+    state.modelStudio.active = true;
+    state.modelStudio.selectedIdx = 1;
+
+    const sizes: Array<[number, number]> = [
+      [80, 24],
+      [100, 30],
+      [120, 35],
+      [160, 45],
+      [200, 55]
+    ];
+
+    for (const [cols, rows] of sizes) {
+      const frame = renderTuiFrame(state, cols, rows);
+      assert.equal(frame.lines.length, rows, `Model Studio rows mismatch at ${cols}×${rows}`);
+      for (let i = 0; i < frame.lines.length; i++) {
+        assert.equal(frame.lines[i].includes('\x1b['), false, `NO_COLOR leak on row ${i} at ${cols}×${rows}`);
+        assert.equal(displayWidth(frame.lines[i]), cols, `Model Studio col width mismatch on row ${i} at ${cols}×${rows}`);
+      }
+      const joined = frame.lines.join('\n');
+      assert.ok(joined.includes('Model Studio'), `Model Studio title missing at ${cols}×${rows}`);
+      assert.ok(joined.includes('Search'), `Search bar missing at ${cols}×${rows}`);
+      if (cols >= 120) {
+        assert.ok(joined.includes('Rate limits & quota'), `Right Context Inspector missing at ${cols}×${rows}`);
+        assert.ok(joined.includes('TPD') && joined.includes('Not supported'), `Honest TPD marker missing at ${cols}×${rows}`);
+      }
+    }
+
+    // Narrow on-demand detail view toggle
+    state.modelStudio.narrowDetailOpen = true;
+    const narrowDetail = renderTuiFrame(state, 80, 24);
+    assert.equal(narrowDetail.lines.length, 24);
+    assert.ok(narrowDetail.lines.every(l => displayWidth(l) === 80));
+    assert.ok(narrowDetail.lines.join('\n').includes('Rate limits & quota'));
+  } finally {
+    if (oldNo === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = oldNo;
+  }
+});
+
+test('V3-02: Model Studio local search, category filtering & live Context Inspector update without mutating active model', () => {
+  const oldNo = process.env.NO_COLOR;
+  try {
+    process.env.NO_COLOR = '1';
+    const ctx = createAgentContext({ headless: true });
+    const snap = buildMockTuiSnapshot();
+    const state = createInitialTuiState(snap, ctx, { openAccountSelectorOnStart: false });
+    state.quota.lastReport = buildMockQuotaReport();
+    state.modelStudio.active = true;
+
+    const all = buildModelStudioEntries(state);
+    assert.ok(all.length >= 8, 'Should build full local model catalog');
+    assert.equal(all[0].isCurrent, true, 'Auto Smart Routing is current when modelOverride is undefined');
+
+    const flashOnly = filterModelStudioEntries(all, 'flash', '');
+    assert.ok(flashOnly.length >= 2 && flashOnly.every(e => e.category === 'flash'));
+
+    const searchRes = filterModelStudioEntries(all, 'all', 'gemma');
+    assert.ok(searchRes.length >= 1 && searchRes.every(e => e.displayName.toLowerCase().includes('gemma')));
+
+    // Move focus to gemma entry and verify inspector updates immediately while modelOverride stays undefined
+    const gemmaIdx = all.findIndex(e => (e.option.modelId || '').includes('gemma'));
+    assert.ok(gemmaIdx > 0);
+    state.modelStudio.selectedIdx = gemmaIdx;
+    const frameText = renderTuiFrame(state, 160, 40).lines.join('\n');
+    assert.ok(frameText.includes('gemma-4-31b-it'));
+    assert.ok(frameText.includes('Focused (Enter to apply)'));
+    assert.equal(state.modelOverride, undefined, 'Moving focus must never mutate active model');
+  } finally {
+    if (oldNo === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = oldNo;
+  }
+});
+
+test('V3-03: Fluid rendering engine supports synchronized diff, zero-byte no-op flush, and PanelMemoCache', () => {
+  const frameA = ['Row 1', 'Row 2', 'Row 3', 'Row 4'];
+  const noop = computeDiffPayload(frameA, frameA, undefined, undefined, true);
+  assert.equal(noop.payload, '', 'Identical frames must emit 0 bytes');
+  assert.equal(noop.changedLines, 0);
+  assert.equal(noop.skippedLines, 4);
+
+  const frameB = ['Row 1', 'Row 2 UPDATED', 'Row 3', 'Row 4'];
+  const diff = computeDiffPayload(frameA, frameB, undefined, { row: 2, col: 5 }, true);
+  assert.equal(diff.changedLines, 1);
+  assert.equal(diff.skippedLines, 3);
+  assert.ok(diff.payload.startsWith('\x1b[?2026h'), 'Must start with synchronized update start sequence');
+  assert.ok(diff.payload.endsWith('\x1b[?2026l'), 'Must end with synchronized update end sequence');
+  assert.ok(diff.payload.includes('Row 2 UPDATED'));
+  assert.equal(diff.payload.includes('Row 1'), false, 'Unchanged row must not be rewritten');
+
+  let calls = 0;
+  const memo = new PanelMemoCache();
+  const r1 = memo.getOrCompute('sidebar', 'k1', () => { calls++; return ['A']; });
+  const r2 = memo.getOrCompute('sidebar', 'k1', () => { calls++; return ['B']; });
+  const r3 = memo.getOrCompute('sidebar', 'k2', () => { calls++; return ['C']; });
+  assert.equal(calls, 2);
+  assert.strictEqual(r1, r2);
+  assert.deepEqual(r3, ['C']);
+});
+
+test('V3-04: Virtualized window range & FocusManager handle long lists cleanly', () => {
+  const w1 = computeWindowRange(60, 0, 10, 0);
+  assert.deepEqual(w1, { start: 0, end: 10, clampedSelected: 0 });
+  const w2 = computeWindowRange(60, 25, 10, 0);
+  assert.deepEqual(w2, { start: 16, end: 26, clampedSelected: 25 });
+  const w3 = computeWindowRange(60, 10, 10, 16);
+  assert.deepEqual(w3, { start: 10, end: 20, clampedSelected: 10 });
+
+  const zones = ['list', 'search', 'categories'] as const;
+  assert.equal(FocusManager.cycle(zones, 'list', false), 'search');
+  assert.equal(FocusManager.cycle(zones, 'list', true), 'categories');
 });

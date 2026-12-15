@@ -181,15 +181,101 @@ export function buildScrollbar(
   return out;
 }
 
-/** Live Terminal Alternate-Screen Diff Renderer with safe subprocess suspend/resume. */
+export interface TuiRenderMetrics {
+  totalFlushes: number;
+  coalescedFrames: number;
+  lastChangedLines: number;
+  totalSkippedLines: number;
+  lastFlushBytes: number;
+  lastRenderMs: number;
+}
+
+/** Bounded dirty-region panel memoizer: avoids recomputing unchanged Sidebar/Inspector panels on rapid input. */
+export class PanelMemoCache {
+  private cache = new Map<string, { fingerprint: string; lines: string[] }>();
+
+  getOrCompute(slot: string, fingerprint: string, compute: () => string[]): string[] {
+    const hit = this.cache.get(slot);
+    if (hit && hit.fingerprint === fingerprint) {
+      return hit.lines;
+    }
+    const lines = compute();
+    this.cache.set(slot, { fingerprint, lines });
+    return lines;
+  }
+
+  clear(): void {
+    this.cache.clear();
+  }
+}
+
+/** Computes line-diff ANSI payload without side effects (testable & verifiable for zero-flicker metrics). */
+export function computeDiffPayload(
+  prevFrame: string[],
+  nextFrame: string[],
+  prevCursor?: { row: number; col: number },
+  nextCursor?: { row: number; col: number },
+  useSyncUpdate = true
+): { payload: string; changedLines: number; skippedLines: number } {
+  const forceAll = prevFrame.length !== nextFrame.length;
+  let body = '';
+  let changedLines = 0;
+  let skippedLines = 0;
+
+  for (let i = 0; i < nextFrame.length; i++) {
+    if (forceAll || prevFrame[i] !== nextFrame[i]) {
+      body += `\x1b[${i + 1};1H\x1b[2K${nextFrame[i]}`;
+      changedLines++;
+    } else {
+      skippedLines++;
+    }
+  }
+
+  const cursorSame =
+    (prevCursor === undefined && nextCursor === undefined) ||
+    (prevCursor !== undefined && nextCursor !== undefined && prevCursor.row === nextCursor.row && prevCursor.col === nextCursor.col);
+
+  if (changedLines === 0 && cursorSame) {
+    return { payload: '', changedLines: 0, skippedLines };
+  }
+
+  let cursorSeq = '';
+  if (nextCursor) {
+    cursorSeq = `\x1b[${nextCursor.row};${nextCursor.col}H\x1b[?25h`;
+  } else if (forceAll || prevCursor !== undefined || changedLines > 0) {
+    cursorSeq = '\x1b[?25l';
+  }
+
+  const syncStart = useSyncUpdate ? '\x1b[?2026h' : '';
+  const syncEnd = useSyncUpdate ? '\x1b[?2026l' : '';
+  const hideFirst = forceAll ? '\x1b[?25l' : '';
+  const payload = `${syncStart}${hideFirst}${body}${cursorSeq}${syncEnd}`;
+  return { payload, changedLines, skippedLines };
+}
+
+/** Live Terminal Alternate-Screen Diff Renderer with synchronized output, frame coalescing & safe suspend/resume. */
 export class TuiScreen {
   private active = false;
   private suspended = false;
   private prevFrame: string[] = [];
+  private prevCursor: { row: number; col: number } | undefined;
   private originalRaw = false;
+  private pendingCoalesce: ReturnType<typeof setImmediate> | null = null;
+  private metrics: TuiRenderMetrics = {
+    totalFlushes: 0,
+    coalescedFrames: 0,
+    lastChangedLines: 0,
+    totalSkippedLines: 0,
+    lastFlushBytes: 0,
+    lastRenderMs: 0
+  };
 
   get isActive(): boolean {
     return this.active && !this.suspended;
+  }
+
+  getMetrics(): TuiRenderMetrics {
+    return { ...this.metrics };
   }
 
   getSize(): { cols: number; rows: number } {
@@ -204,16 +290,22 @@ export class TuiScreen {
     this.active = true;
     this.suspended = false;
     this.prevFrame = [];
+    this.prevCursor = undefined;
     this.originalRaw = Boolean(process.stdin.isRaw);
-    // Enter alternate screen buffer, hide cursor, clear screen
+    // Enter alternate screen buffer, hide cursor, clear screen once on entry
     process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
   }
 
   leave(): void {
+    if (this.pendingCoalesce) {
+      clearImmediate(this.pendingCoalesce);
+      this.pendingCoalesce = null;
+    }
     if (!this.active) return;
     this.active = false;
     this.suspended = false;
     this.prevFrame = [];
+    this.prevCursor = undefined;
     try {
       if (process.stdin.setRawMode) {
         process.stdin.setRawMode(this.originalRaw);
@@ -221,23 +313,28 @@ export class TuiScreen {
     } catch {}
     try {
       if (process.stdout.isTTY) {
-        process.stdout.write('\x1b[?25h\x1b[0m\x1b[?1049l');
+        process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
       }
     } catch {}
   }
 
   /** Temporarily exits alt-screen and raw mode so interactive subprocesses / promptSecret own stdin/stdout cleanly. */
   suspend(): void {
+    if (this.pendingCoalesce) {
+      clearImmediate(this.pendingCoalesce);
+      this.pendingCoalesce = null;
+    }
     if (!this.active || this.suspended) return;
     this.suspended = true;
     this.prevFrame = [];
+    this.prevCursor = undefined;
     try {
       if (process.stdin.setRawMode) {
         process.stdin.setRawMode(false);
       }
     } catch {}
     if (process.stdout.isTTY) {
-      process.stdout.write('\x1b[?25h\x1b[0m\x1b[?1049l');
+      process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
     }
   }
 
@@ -246,6 +343,7 @@ export class TuiScreen {
     if (!this.active || !this.suspended) return;
     this.suspended = false;
     this.prevFrame = [];
+    this.prevCursor = undefined;
     if (process.stdout.isTTY) {
       process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
     }
@@ -258,30 +356,47 @@ export class TuiScreen {
 
   invalidate(): void {
     this.prevFrame = [];
+    this.prevCursor = undefined;
   }
 
-  /** Writes ONLY changed lines to stdout in a single buffered write for zero flicker. */
-  flush(frame: string[], cursorPos?: { row: number; col: number }): void {
+  /** Coalesces rapid state mutations within the same event-loop turn into a single batched flush. */
+  schedule(renderFn: () => void): void {
     if (!this.isActive) return;
-    let buf = '';
-    const forceAll = this.prevFrame.length !== frame.length;
-    if (forceAll) {
-      buf += '\x1b[?25l';
+    if (this.pendingCoalesce) {
+      this.metrics.coalescedFrames++;
+      return;
     }
-    for (let i = 0; i < frame.length; i++) {
-      if (forceAll || this.prevFrame[i] !== frame[i]) {
-        buf += `\x1b[${i + 1};1H\x1b[2K${frame[i]}`;
-      }
-    }
-    if (cursorPos) {
-      buf += `\x1b[${cursorPos.row};${cursorPos.col}H\x1b[?25h`;
+    this.pendingCoalesce = setImmediate(() => {
+      this.pendingCoalesce = null;
+      if (this.isActive) renderFn();
+    });
+  }
+
+  /** Writes ONLY changed lines to stdout in a single synchronized buffered write for zero flicker. */
+  flush(frame: string[], cursorPos?: { row: number; col: number }, renderMs = 0): void {
+    if (!this.isActive) return;
+    const useSync = detectColorDepth() !== 'none';
+    const { payload, changedLines, skippedLines } = computeDiffPayload(
+      this.prevFrame,
+      frame,
+      this.prevCursor,
+      cursorPos,
+      useSync
+    );
+
+    this.metrics.totalSkippedLines += skippedLines;
+    this.metrics.lastChangedLines = changedLines;
+    this.metrics.lastRenderMs = renderMs;
+
+    if (payload) {
+      process.stdout.write(payload);
+      this.metrics.totalFlushes++;
+      this.metrics.lastFlushBytes = Buffer.byteLength(payload, 'utf8');
     } else {
-      buf += '\x1b[?25l';
-    }
-    if (buf) {
-      process.stdout.write(buf);
+      this.metrics.lastFlushBytes = 0;
     }
     this.prevFrame = [...frame];
+    this.prevCursor = cursorPos ? { ...cursorPos } : undefined;
   }
 }
 

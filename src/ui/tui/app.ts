@@ -1,6 +1,7 @@
 /** AutoTask AI — Persistent Interactive TUI Controller.
  * Connects the 5-region full-screen TUI exclusively to existing AutoTask handlers without altering backend behavior.
  */
+import { performance } from 'node:perf_hooks';
 import { createInterface as createRlPromises } from 'node:readline/promises';
 import { emitKeypressEvents } from 'node:readline';
 import { stdin, stdout } from 'node:process';
@@ -41,11 +42,17 @@ import { runModelCenter, runLiveQuotaWatchUi } from '../model-center-cli.js';
 import { runAppearanceStudio } from '../appearance-cli.js';
 import { runTaskQueueCli } from '../task-queue-cli.js';
 import { promptSecret } from '../../security/secure-input.js';
-import { promptModelSelection, renderAgentResultBanner } from '../../agent/cli.js';
+import { scanAndSelectModelFromApiKey, renderAgentResultBanner } from '../../agent/cli.js';
 import { TuiScreen } from './screen.js';
+import { FocusManager } from './components.js';
 import { getCommandSuggestion, renderTuiFrame } from './layout.js';
 import { buildSavedUrlEntriesForAccount } from './views/account-selector.js';
 import { buildQuotaMatrixRows } from './views/quota-view.js';
+import {
+  MODEL_STUDIO_CATEGORIES,
+  buildModelStudioEntries,
+  filterModelStudioEntries
+} from './views/model-studio.js';
 import {
   KNOWN_REPL_COMMANDS,
   TUI_NAV_ITEMS,
@@ -195,6 +202,15 @@ export function createInitialTuiState(data: TuiDataSnapshot, ctx: AgentContext, 
       accountIds,
       urlEntries: []
     },
+    modelStudio: {
+      active: false,
+      focusZone: 'list',
+      searchQuery: '',
+      activeCategory: 'all',
+      selectedIdx: 0,
+      scrollOffset: 0,
+      narrowDetailOpen: false
+    },
     quota: {
       measuring: false,
       measureMode: 'standard',
@@ -239,9 +255,9 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
   const state = createInitialTuiState(initialData, ctx, opts);
   const screen = new TuiScreen();
   let measureTimer: ReturnType<typeof setInterval> | null = null;
+  let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastViewportHeight = 16;
   let lastTotalLines = 0;
-  let hasSelectedModelInSession = Boolean(ctx.config.modelOverride);
 
   const pushActivity = (category: TuiActivityEntry['category'], text: string) => {
     state.activities.push({ timestamp: nowStamp(), category, text });
@@ -264,11 +280,16 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
 
   const renderNow = () => {
     if (!screen.isActive) return;
+    const t0 = performance.now();
     const { cols, rows } = screen.getSize();
     const frame = renderTuiFrame(state, cols, rows);
     lastViewportHeight = frame.workspaceViewportHeight;
     lastTotalLines = frame.workspaceTotalLines;
-    screen.flush(frame.lines, frame.cursorPos);
+    screen.flush(frame.lines, frame.cursorPos, performance.now() - t0);
+  };
+
+  const scheduleRender = () => {
+    screen.schedule(renderNow);
   };
 
   const refreshData = async () => {
@@ -342,7 +363,28 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
     }
   };
 
+  const openModelStudio = (pendingPrompt?: string) => {
+    state.accountSelector.active = false;
+    state.palette.open = false;
+    state.helpOpen = false;
+    const entries = buildModelStudioEntries(state);
+    const curIdx = Math.max(0, entries.findIndex(e => e.isCurrent));
+    state.modelStudio = {
+      active: true,
+      focusZone: 'list',
+      searchQuery: '',
+      activeCategory: 'all',
+      selectedIdx: curIdx,
+      scrollOffset: Math.max(0, curIdx - 3),
+      narrowDetailOpen: false,
+      pendingPrompt
+    };
+    setStatus('info', pendingPrompt ? 'Model Studio · Confirm model to start task' : 'Model Studio · ↑↓ browse · Enter apply · Esc cancel');
+    renderNow();
+  };
+
   const openAccountSelector = () => {
+    state.modelStudio.active = false;
     const ids = Object.keys(state.data.accounts);
     const curIdx = state.activeAccountId ? Math.max(0, ids.indexOf(state.activeAccountId)) : 0;
     state.accountSelector = {
@@ -361,6 +403,7 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
 
   const selectNav = (id: TuiNavId) => {
     state.accountSelector.active = false;
+    state.modelStudio.active = false;
     state.activeNav = id;
     const idx = TUI_NAV_ITEMS.findIndex(n => n.id === id);
     if (idx >= 0) state.sidebarIdx = idx;
@@ -384,6 +427,7 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
       if (exited) return;
       exited = true;
       stopMeasureTimer();
+      if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null; }
       stdin.removeListener('keypress', onKey);
       stdout.removeListener('resize', onResize);
       screen.leave();
@@ -417,6 +461,20 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         stdin.on('keypress', onKey);
         await refreshData();
       }
+    };
+
+    const runPendingPromptWithCurrentModel = async (promptText: string) => {
+      pushActivity('AI', `Prompt: ${promptText}`);
+      await runSuspended(async () => {
+        const result = await runAgentLoop(promptText, ctx);
+        renderAgentResultBanner(result);
+        pushActivity(
+          result.status === 'DONE' ? 'SUCCESS' : result.status === 'FAILED' ? 'ERROR' : 'REVIEW',
+          `[${result.status}] ${result.summary.slice(0, 180)}`
+        );
+      }, true);
+      syncFromCtx();
+      selectNav('workspace');
     };
 
     const executeCommandString = async (rawCmd: string) => {
@@ -651,12 +709,19 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         pushActivity('MODEL', 'Updated profile API keys.');
         return;
       }
-      if (lower === 'model' || lower === '/model' || lower === 'key' || lower.startsWith('key ')) {
+      if (lower === 'model' || lower === '/model') {
+        openModelStudio();
+        return;
+      }
+      if (lower === 'key' || lower.startsWith('key ')) {
+        const inlineKey = query.replace(/^key\s*/i, '').trim();
         await runSuspended(async () => {
           const rl = createRlPromises({ input: stdin, output: stdout });
           try {
-            const pick = await promptModelSelection(ctx, rl);
-            if (!pick.cancelled) hasSelectedModelInSession = true;
+            const rawKey = inlineKey || (await promptSecret('  Enter API key to scan (hidden): ', { allowEmpty: true, maskChar: '•' })).trim();
+            if (rawKey) {
+              await scanAndSelectModelFromApiKey(rawKey, ctx, rl);
+            }
           } finally {
             rl.close();
           }
@@ -664,7 +729,7 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         syncFromCtx();
         pushActivity('MODEL', `Active model: ${ctx.config.modelOverride || 'auto-pool'}`);
         setStatus('success', `Model updated: ${ctx.config.modelOverride || 'auto'}`);
-        renderNow();
+        await refreshData();
         return;
       }
       if (lower === 'login' || lower === 'dang nhap' || lower === 'signin') {
@@ -680,33 +745,20 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         return;
       }
 
-      // Natural language prompt -> existing promptModelSelection + runAgentLoop (exact original handler)
-      pushActivity('AI', `Prompt: ${query}`);
-      await runSuspended(async () => {
-        const rl = createRlPromises({ input: stdin, output: stdout });
-        try {
-          const pick = await promptModelSelection(ctx, rl, { compactIfChosen: hasSelectedModelInSession });
-          if (pick.cancelled) {
-            pushActivity('WARNING', 'Cancelled task before execution.');
-            return;
-          }
-          hasSelectedModelInSession = true;
-        } finally {
-          rl.close();
-        }
-        const result = await runAgentLoop(query, ctx);
-        renderAgentResultBanner(result);
-        pushActivity(result.status === 'DONE' ? 'SUCCESS' : result.status === 'FAILED' ? 'ERROR' : 'REVIEW', `[${result.status}] ${result.summary.slice(0, 180)}`);
-      }, true);
-      syncFromCtx();
-      selectNav('workspace');
+      // Natural language prompt -> open interactive Model Studio in-place (zero legacy scrolling menu!)
+      openModelStudio(query);
     };
 
     const onResize = () => {
-      if (!exited && !suspendedForOp) {
-        screen.invalidate();
-        renderNow();
-      }
+      if (exited || suspendedForOp) return;
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        if (!exited && !suspendedForOp) {
+          screen.invalidate();
+          renderNow();
+        }
+      }, 35);
     };
 
     const onKey = async (str: string, key: { name?: string; ctrl?: boolean; shift?: boolean; meta?: boolean }) => {
@@ -786,6 +838,185 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
       if (key.name === 'f1') {
         state.helpOpen = true;
         renderNow();
+        return;
+      }
+
+      // 2.5. In-Place Interactive Model Studio (V3 Section 6 — zero network calls during browse/search)
+      if (state.modelStudio.active) {
+        const ms = state.modelStudio;
+        const allEntries = buildModelStudioEntries(state);
+        const availCats = MODEL_STUDIO_CATEGORIES
+          .filter(c => c.id === 'all' || allEntries.some(e => e.category === c.id))
+          .map(c => c.id);
+        const filtered = filterModelStudioEntries(allEntries, ms.activeCategory, ms.searchQuery);
+
+        const confirmEntry = async (entryIndex: number) => {
+          const picked = filtered[entryIndex];
+          const pending = ms.pendingPrompt;
+          if (picked) {
+            if (picked.option.mode === 'auto') {
+              ctx.config.modelOverride = undefined;
+              ctx.config.profileOverride = undefined;
+            } else {
+              ctx.config.modelOverride = picked.option.modelId;
+              ctx.config.profileOverride = picked.option.profileId;
+            }
+            ms.active = false;
+            ms.pendingPrompt = undefined;
+            syncFromCtx();
+            state.focus = 'input';
+            pushActivity('MODEL', `Model selected: ${picked.displayName}`);
+            setStatus('success', `Active model: ${picked.displayName}`);
+            renderNow();
+            if (pending) {
+              await runPendingPromptWithCurrentModel(pending);
+            }
+            return;
+          }
+          // Direct custom model ID confirmation when search text matches no list item
+          const customId = ms.searchQuery.trim();
+          if (customId.length >= 3 && !/\s/.test(customId)) {
+            ctx.config.modelOverride = customId;
+            ctx.config.profileOverride = undefined;
+            ms.active = false;
+            ms.pendingPrompt = undefined;
+            syncFromCtx();
+            state.focus = 'input';
+            pushActivity('MODEL', `Custom model ID set: ${customId}`);
+            setStatus('success', `Active model: ${customId}`);
+            renderNow();
+            if (pending) {
+              await runPendingPromptWithCurrentModel(pending);
+            }
+          }
+        };
+
+        if (key.name === 'escape') {
+          if (ms.narrowDetailOpen) {
+            ms.narrowDetailOpen = false;
+            scheduleRender();
+            return;
+          }
+          if (ms.focusZone === 'search' && ms.searchQuery) {
+            ms.searchQuery = '';
+            ms.selectedIdx = 0;
+            ms.scrollOffset = 0;
+            scheduleRender();
+            return;
+          }
+          const wasPending = Boolean(ms.pendingPrompt);
+          ms.active = false;
+          ms.pendingPrompt = undefined;
+          state.focus = 'input';
+          if (wasPending) pushActivity('WARNING', 'Cancelled task before execution.');
+          setStatus('info', 'Model selection cancelled (active model unchanged)');
+          renderNow();
+          return;
+        }
+
+        if (key.name === 'tab') {
+          ms.focusZone = FocusManager.cycle(['list', 'search', 'categories'] as const, ms.focusZone, Boolean(key.shift));
+          scheduleRender();
+          return;
+        }
+
+        if (key.name === 'left' || key.name === 'right') {
+          const curC = Math.max(0, availCats.indexOf(ms.activeCategory));
+          const delta = key.name === 'left' ? availCats.length - 1 : 1;
+          ms.activeCategory = availCats[(curC + delta) % availCats.length];
+          ms.selectedIdx = 0;
+          ms.scrollOffset = 0;
+          scheduleRender();
+          return;
+        }
+
+        if (key.name === 'up') {
+          if (filtered.length > 0) {
+            ms.selectedIdx = (ms.selectedIdx + filtered.length - 1) % filtered.length;
+            scheduleRender();
+          }
+          return;
+        }
+        if (key.name === 'down') {
+          if (filtered.length > 0) {
+            ms.selectedIdx = (ms.selectedIdx + 1) % filtered.length;
+            scheduleRender();
+          }
+          return;
+        }
+        if (key.name === 'pageup') {
+          ms.selectedIdx = Math.max(0, ms.selectedIdx - 6);
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'pagedown') {
+          ms.selectedIdx = Math.min(Math.max(0, filtered.length - 1), ms.selectedIdx + 6);
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'home') {
+          ms.selectedIdx = 0;
+          ms.scrollOffset = 0;
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'end') {
+          ms.selectedIdx = Math.max(0, filtered.length - 1);
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'return' || key.name === 'enter') {
+          await confirmEntry(ms.selectedIdx);
+          return;
+        }
+
+        // Search input handling when focused on Search (or '/' from list)
+        if (ms.focusZone === 'search') {
+          if (key.name === 'backspace') {
+            ms.searchQuery = ms.searchQuery.slice(0, -1);
+            ms.selectedIdx = 0;
+            ms.scrollOffset = 0;
+            scheduleRender();
+            return;
+          }
+          if (!key.ctrl && !key.meta && str && str.length === 1 && str >= ' ') {
+            ms.searchQuery += str;
+            ms.selectedIdx = 0;
+            ms.scrollOffset = 0;
+            scheduleRender();
+            return;
+          }
+          return;
+        }
+
+        // Shortcuts in list / categories zone
+        if (str === '/') {
+          ms.focusZone = 'search';
+          scheduleRender();
+          return;
+        }
+        if (str === 'i' || str === 'I' || str === ' ') {
+          ms.narrowDetailOpen = !ms.narrowDetailOpen;
+          scheduleRender();
+          return;
+        }
+        if (str === 'a' || str === 'A') {
+          await executeCommandString('key add');
+          await refreshData();
+          return;
+        }
+        if (str === 'k' || str === 'K') {
+          await executeCommandString('key');
+          return;
+        }
+        if (str && /^[1-9]$/.test(str)) {
+          const nIdx = parseInt(str, 10) - 1;
+          if (nIdx >= 0 && nIdx < filtered.length) {
+            ms.selectedIdx = nIdx;
+            await confirmEntry(nIdx);
+          }
+          return;
+        }
         return;
       }
 
@@ -1140,6 +1371,7 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
 
       if (state.activeNav === 'models') {
         const profileIds = Object.keys(state.data.profilesDb.profiles || {});
+        if (str === 's' || str === 'S' || key.name === 'return' || key.name === 'enter') { openModelStudio(); return; }
         if (str === 'q' || str === 'Q') { selectNav('quota'); return; }
         if (str === 'm' || str === 'M') {
           await runSuspended(async () => { await runModelCenter(); });

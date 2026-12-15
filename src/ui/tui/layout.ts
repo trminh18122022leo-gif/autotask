@@ -8,6 +8,7 @@ import { getRoutePlan } from '../../model-center/routing.js';
 import { formatTokenShort } from '../../model-center/quota-checker.js';
 import { PRODUCT_VERSION } from '../components/primitives.js';
 import {
+  PanelMemoCache,
   buildScrollbar,
   fitBox,
   joinPanelsHorizontal,
@@ -16,6 +17,13 @@ import {
 } from './screen.js';
 import { KNOWN_REPL_COMMANDS, TUI_NAV_ITEMS, type TuiState } from './types.js';
 import { renderCenterWorkspaceContent } from './views/workspace-views.js';
+import { renderModelStudioScreen } from './views/model-studio.js';
+
+const panelMemo = new PanelMemoCache();
+
+export function clearLayoutMemo(): void {
+  panelMemo.clear();
+}
 
 export interface RenderedTuiFrame {
   lines: string[];
@@ -35,7 +43,11 @@ function renderHeader(state: TuiState, cols: number): string[] {
   const ic = icons();
   const bg = tok.sidebarBg;
   const navMeta = TUI_NAV_ITEMS.find(n => n.id === state.activeNav);
-  const screenName = state.accountSelector.active ? 'Account & URL Setup' : (navMeta?.label || 'Overview');
+  const screenName = state.modelStudio.active
+    ? 'Model Studio'
+    : state.accountSelector.active
+      ? 'Account & URL Setup'
+      : (navMeta?.label || 'Overview');
   const curTheme = THEME_META[theme().theme] || THEME_META['obsidian-night'];
 
   const left =
@@ -63,7 +75,7 @@ function renderSidebar(state: TuiState, width: number, height: number): string[]
   const tok = activeTokens();
   const ic = icons();
   const bg = tok.sidebarBg;
-  const focused = state.focus === 'sidebar' && !state.accountSelector.active && !state.palette.open && !state.helpOpen;
+  const focused = state.focus === 'sidebar' && !state.accountSelector.active && !state.modelStudio.active && !state.palette.open && !state.helpOpen;
   const lines: string[] = [];
 
   let lastGroup = '';
@@ -73,7 +85,7 @@ function renderSidebar(state: TuiState, width: number, height: number): string[]
       lastGroup = item.group;
       lines.push(`  ${span(item.group, tok.textMuted, { bold: true, restoreBgHex: bg })}`);
     }
-    const isActive = item.id === state.activeNav && !state.accountSelector.active;
+    const isActive = item.id === state.activeNav && !state.accountSelector.active && !state.modelStudio.active;
     const isCursor = focused && idx === state.sidebarIdx;
     const rowBg = isCursor ? tok.selectionBg : (isActive ? tok.surfacePrimary : bg);
     const bar = isCursor || isActive
@@ -160,7 +172,7 @@ function renderInspector(state: TuiState, width: number, height: number): string
 function renderCommandInput(state: TuiState, cols: number): { lines: string[]; cursorCol?: number } {
   const tok = activeTokens();
   const ic = icons();
-  const isFocused = state.focus === 'input' && !state.accountSelector.active && !state.palette.open && !state.helpOpen;
+  const isFocused = state.focus === 'input' && !state.accountSelector.active && !state.modelStudio.active && !state.palette.open && !state.helpOpen;
   const borderHex = isFocused ? tok.borderFocused : tok.borderSubtle;
   const inputBg = tok.surfaceElevated;
 
@@ -209,13 +221,15 @@ function renderCommandInput(state: TuiState, cols: number): { lines: string[]; c
 function renderFooter(state: TuiState, cols: number): string {
   const tok = activeTokens();
   const bg = tok.sidebarBg;
-  const hints: Array<[string, string]> = state.accountSelector.active
-    ? [['↑↓', 'Select'], ['Enter', 'Confirm'], ['1-9', 'Pick'], ['n', 'Add'], ['g', 'Guest'], ['Esc', 'Back']]
-    : state.focus === 'input'
-      ? [['Enter', 'Run'], ['Tab', 'Complete/Next'], ['↑↓', 'History'], ['Esc', 'Unfocus'], ['Ctrl+C', 'Exit']]
-      : state.activeNav === 'quota'
-        ? [['r', 'Measure'], ['a', 'Full scan'], ['f', 'Filter'], ['Enter', 'Detail'], ['Tab', 'Focus'], ['Ctrl+K', 'Palette']]
-        : [['Tab', 'Focus'], ['↑↓', 'Navigate'], ['Enter', 'Open'], ['/', 'Command'], ['Ctrl+K', 'Palette'], ['?', 'Help']];
+  const hints: Array<[string, string]> = state.modelStudio.active
+    ? [['↑↓', 'Select'], ['Tab', 'Search/Cat/List'], ['←→', 'Category'], ['Enter', 'Confirm'], ['k', 'API key'], ['a', 'Add key'], ['Esc', 'Cancel']]
+    : state.accountSelector.active
+      ? [['↑↓', 'Select'], ['Enter', 'Confirm'], ['1-9', 'Pick'], ['n', 'Add'], ['g', 'Guest'], ['Esc', 'Back']]
+      : state.focus === 'input'
+        ? [['Enter', 'Run'], ['Tab', 'Complete/Next'], ['↑↓', 'History'], ['Esc', 'Unfocus'], ['Ctrl+C', 'Exit']]
+        : state.activeNav === 'quota'
+          ? [['r', 'Measure'], ['a', 'Full scan'], ['f', 'Filter'], ['Enter', 'Detail'], ['Tab', 'Focus'], ['Ctrl+K', 'Palette']]
+          : [['Tab', 'Focus'], ['↑↓', 'Navigate'], ['Enter', 'Open'], ['/', 'Command'], ['Ctrl+K', 'Palette'], ['?', 'Help']];
 
   const compactHints = cols < 96 ? hints.slice(0, 4) : hints;
   const left = '  ' + compactHints
@@ -293,7 +307,7 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
 
   const headerLines = renderHeader(state, safeCols); // 2 lines
   const showSidebar = safeCols >= 100;
-  const showInspector = safeCols >= 120;
+  const showInspector = safeCols >= 120 && !state.modelStudio.active;
   const compactNavLines = showSidebar ? [] : [renderCompactNavStrip(state, safeCols)];
   const cmd = renderCommandInput(state, safeCols); // 2 lines
   const footerLine = renderFooter(state, safeCols); // 1 line
@@ -303,25 +317,49 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
   const inspectorW = showInspector ? (safeCols >= 160 ? 36 : 30) : 0;
   const dividers = (showSidebar ? 1 : 0) + (showInspector ? 1 : 0);
   const centerW = Math.max(36, safeCols - sidebarW - inspectorW - dividers);
-  const contentW = Math.max(34, centerW - 1); // 1 column reserved for scrollbar
 
-  const allCenterLines = renderCenterWorkspaceContent(state, contentW, tok.bg);
-  const maxScroll = Math.max(0, allCenterLines.length - bodyHeight);
-  const scroll = Math.max(0, Math.min(maxScroll, state.workspaceScroll));
-  const visibleCenter = fitBox(allCenterLines.slice(scroll, scroll + bodyHeight), contentW, bodyHeight, tok.bg);
-  const scrollbar = buildScrollbar(allCenterLines.length, bodyHeight, scroll, tok.borderSubtle, tok.borderFocused, tok.bg);
-  const centerWithBar = joinPanelsHorizontal(
-    [
-      { lines: visibleCenter, width: contentW },
-      { lines: scrollbar, width: 1 }
-    ],
-    bodyHeight
-  );
+  const themeKey = `${theme().theme}|${process.env.NO_COLOR || ''}|${process.env.FORCE_COLOR || ''}|${process.env.AUTOTASK_ASCII || ''}`;
+  const sidebarLines = showSidebar
+    ? panelMemo.getOrCompute(
+        'sidebar',
+        `${themeKey}|${sidebarW}x${bodyHeight}|${state.activeNav}|${state.sidebarIdx}|${state.focus}|${state.accountSelector.active}|${state.modelStudio.active}|${state.palette.open}|${state.helpOpen}`,
+        () => renderSidebar(state, sidebarW, bodyHeight)
+      )
+    : [];
+
+  let centerPanelLines: string[];
+  let workspaceTotalLines = bodyHeight;
+
+  if (state.modelStudio.active) {
+    // Dedicated full-width Split-Pane Model Studio (owns Center + Right area)
+    const studioRes = renderModelStudioScreen(state, centerW, bodyHeight);
+    centerPanelLines = studioRes.lines;
+    workspaceTotalLines = bodyHeight;
+  } else {
+    const contentW = Math.max(34, centerW - 1); // 1 column reserved for scrollbar
+    const allCenterLines = renderCenterWorkspaceContent(state, contentW, tok.bg);
+    workspaceTotalLines = allCenterLines.length;
+    const maxScroll = Math.max(0, allCenterLines.length - bodyHeight);
+    const scroll = Math.max(0, Math.min(maxScroll, state.workspaceScroll));
+    const visibleCenter = fitBox(allCenterLines.slice(scroll, scroll + bodyHeight), contentW, bodyHeight, tok.bg);
+    const scrollbar = buildScrollbar(allCenterLines.length, bodyHeight, scroll, tok.borderSubtle, tok.borderFocused, tok.bg);
+    centerPanelLines = joinPanelsHorizontal(
+      [
+        { lines: visibleCenter, width: contentW },
+        { lines: scrollbar, width: 1 }
+      ],
+      bodyHeight
+    );
+  }
 
   const bodyPanels: Array<{ lines: string[]; width: number }> = [];
-  if (showSidebar) bodyPanels.push({ lines: renderSidebar(state, sidebarW, bodyHeight), width: sidebarW });
-  bodyPanels.push({ lines: centerWithBar, width: centerW });
-  if (showInspector) bodyPanels.push({ lines: renderInspector(state, inspectorW, bodyHeight), width: inspectorW });
+  if (showSidebar) bodyPanels.push({ lines: sidebarLines, width: sidebarW });
+  bodyPanels.push({ lines: centerPanelLines, width: centerW });
+  if (showInspector) {
+    const inspFingerprint = `${themeKey}|${inspectorW}x${bodyHeight}|${state.modelOverride || ''}|${state.profileOverride || ''}|${state.activeAccountId || ''}|${state.isLoggedIn}|${state.browserOpen}|${state.targetWebUrl}|${state.data.totalKeySlots}|${state.data.telemetry.length}|${state.quota.measuring}|${state.quota.lastReport?.checkedAt || ''}`;
+    const inspLines = panelMemo.getOrCompute('inspector', inspFingerprint, () => renderInspector(state, inspectorW, bodyHeight));
+    bodyPanels.push({ lines: inspLines, width: inspectorW });
+  }
 
   const bodyLines = joinPanelsHorizontal(bodyPanels, bodyHeight, ic.vRule, tok.borderSubtle, tok.bg);
 
@@ -386,14 +424,19 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
   }
 
   const inputRowIdx = headerLines.length + compactNavLines.length + bodyHeight + 2; // 1-based terminal row for line2 of command input
-  const cursorPos = cmd.cursorCol && !state.palette.open && !state.helpOpen && !state.accountSelector.active
-    ? { row: inputRowIdx, col: cmd.cursorCol }
-    : undefined;
+  let cursorPos: { row: number; col: number } | undefined;
+  if (state.modelStudio.active && state.modelStudio.focusZone === 'search' && !state.palette.open && !state.helpOpen) {
+    const searchRow = headerLines.length + compactNavLines.length + 3;
+    const searchCol = (showSidebar ? sidebarW + 1 : 0) + 11 + displayWidth(state.modelStudio.searchQuery);
+    cursorPos = { row: searchRow, col: Math.min(safeCols - 2, searchCol) };
+  } else if (cmd.cursorCol && !state.palette.open && !state.helpOpen && !state.accountSelector.active && !state.modelStudio.active) {
+    cursorPos = { row: inputRowIdx, col: cmd.cursorCol };
+  }
 
   return {
     lines: frame,
     cursorPos,
     workspaceViewportHeight: bodyHeight,
-    workspaceTotalLines: allCenterLines.length
+    workspaceTotalLines
   };
 }
