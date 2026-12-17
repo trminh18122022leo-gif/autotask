@@ -73,6 +73,13 @@ export function displayWidth(text: string): number {
     }
     if (
       (code >= 0x1100 && code <= 0x115f) ||
+      (code >= 0x231a && code <= 0x231b) ||
+      (code >= 0x23e9 && code <= 0x23f3) ||
+      (code >= 0x23f8 && code <= 0x23fa) ||
+      code === 0x26a1 ||
+      code === 0x2705 ||
+      code === 0x274c ||
+      code === 0x2b50 ||
       (code >= 0x2e80 && code <= 0xa4cf && code !== 0x303f) ||
       (code >= 0xac00 && code <= 0xd7a3) ||
       (code >= 0xf900 && code <= 0xfaff) ||
@@ -80,7 +87,7 @@ export function displayWidth(text: string): number {
       (code >= 0xfe30 && code <= 0xfe6f) ||
       (code >= 0xff00 && code <= 0xff60) ||
       (code >= 0xffe0 && code <= 0xffe6) ||
-      (code >= 0x1f300 && code <= 0x1f64f) ||
+      (code >= 0x1f300 && code <= 0x1f6ff) ||
       (code >= 0x1f900 && code <= 0x1f9ff) ||
       (code >= 0x1fa70 && code <= 0x1faff)
     ) {

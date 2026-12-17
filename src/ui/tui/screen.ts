@@ -11,6 +11,13 @@ import {
 } from '../design-system/capabilities.js';
 import { displayWidth, stripAnsi } from '../layout/responsive.js';
 
+/** Raw un-intercepted stdout writer so TuiScreen always paints cleanly even while live run capture intercepts stdout. */
+const RAW_STDOUT_WRITE: (chunk: string) => boolean = process.stdout.write.bind(process.stdout);
+
+export function writeRawStdout(chunk: string): void {
+  RAW_STDOUT_WRITE(chunk);
+}
+
 /** Produces an ANSI SGR background escape sequence for the active color depth. */
 export function bgSeq(bgHex?: string): string {
   if (!bgHex) return '';
@@ -293,7 +300,7 @@ export class TuiScreen {
     this.prevCursor = undefined;
     this.originalRaw = Boolean(process.stdin.isRaw);
     // Enter alternate screen buffer, hide cursor, clear screen once on entry
-    process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
+    RAW_STDOUT_WRITE('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
   }
 
   leave(): void {
@@ -313,7 +320,7 @@ export class TuiScreen {
     } catch {}
     try {
       if (process.stdout.isTTY) {
-        process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
+        RAW_STDOUT_WRITE('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
       }
     } catch {}
   }
@@ -334,7 +341,7 @@ export class TuiScreen {
       }
     } catch {}
     if (process.stdout.isTTY) {
-      process.stdout.write('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
+      RAW_STDOUT_WRITE('\x1b[?2026l\x1b[?25h\x1b[0m\x1b[?1049l');
     }
   }
 
@@ -345,7 +352,7 @@ export class TuiScreen {
     this.prevFrame = [];
     this.prevCursor = undefined;
     if (process.stdout.isTTY) {
-      process.stdout.write('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
+      RAW_STDOUT_WRITE('\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H');
     }
     try {
       if (process.stdin.setRawMode) {
@@ -389,7 +396,7 @@ export class TuiScreen {
     this.metrics.lastRenderMs = renderMs;
 
     if (payload) {
-      process.stdout.write(payload);
+      RAW_STDOUT_WRITE(payload);
       this.metrics.totalFlushes++;
       this.metrics.lastFlushBytes = Buffer.byteLength(payload, 'utf8');
     } else {

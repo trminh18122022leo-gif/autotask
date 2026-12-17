@@ -92,6 +92,52 @@ export interface TuiModelStudioState {
   narrowDetailOpen: boolean;
   pendingPrompt?: string;
 }
+export type LiveLineKind =
+  | 'step'
+  | 'model'
+  | 'rotate'
+  | 'failover'
+  | 'action'
+  | 'observation'
+  | 'thought'
+  | 'math'
+  | 'progress'
+  | 'result'
+  | 'error'
+  | 'info';
+
+export interface LiveStreamLine {
+  timestamp: string;
+  kind: LiveLineKind;
+  text: string;
+}
+
+export interface TuiLiveRunState {
+  active: boolean;
+  running: boolean;
+  splitView: boolean;
+  kind: 'agent' | 'login';
+  prompt: string;
+  startedAt: number;
+  finishedAt?: number;
+  tick: number;
+  autoFollow: boolean;
+  scrollOffset: number;
+  lines: LiveStreamLine[];
+  currentStep?: string;
+  activeModel?: string;
+  activeKeySlot?: string;
+  rotateCount: number;
+  failoverCount: number;
+  lastFailoverReason?: string;
+  domProgressPct?: number;
+  runLogPath?: string;
+  resultStatus?: string;
+  resultSummary?: string;
+  resultDurationMs?: number;
+  resultModelCalls?: number;
+}
+
 export interface TuiPaletteState {
   open: boolean;
   query: string;
@@ -163,6 +209,7 @@ export interface TuiState {
   // Overlays / specialized views
   accountSelector: TuiAccountSelectorState;
   modelStudio: TuiModelStudioState;
+  liveRun: TuiLiveRunState;
   quota: TuiQuotaState;
   palette: TuiPaletteState;
   helpOpen: boolean;

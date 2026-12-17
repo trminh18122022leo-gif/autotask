@@ -18,6 +18,7 @@ import {
 import { KNOWN_REPL_COMMANDS, TUI_NAV_ITEMS, type TuiState } from './types.js';
 import { renderCenterWorkspaceContent } from './views/workspace-views.js';
 import { renderModelStudioScreen } from './views/model-studio.js';
+import { renderLiveRunMultiview } from './views/live-run-view.js';
 
 const panelMemo = new PanelMemoCache();
 
@@ -43,11 +44,13 @@ function renderHeader(state: TuiState, cols: number): string[] {
   const ic = icons();
   const bg = tok.sidebarBg;
   const navMeta = TUI_NAV_ITEMS.find(n => n.id === state.activeNav);
-  const screenName = state.modelStudio.active
-    ? 'Model Studio'
-    : state.accountSelector.active
-      ? 'Account & URL Setup'
-      : (navMeta?.label || 'Overview');
+  const screenName = state.liveRun.active
+    ? (state.liveRun.running ? 'Live Run · Running' : 'Live Run · Completed')
+    : state.modelStudio.active
+      ? 'Model Studio'
+      : state.accountSelector.active
+        ? 'Account & URL Setup'
+        : (navMeta?.label || 'Overview');
   const curTheme = THEME_META[theme().theme] || THEME_META['obsidian-night'];
 
   const left =
@@ -75,7 +78,7 @@ function renderSidebar(state: TuiState, width: number, height: number): string[]
   const tok = activeTokens();
   const ic = icons();
   const bg = tok.sidebarBg;
-  const focused = state.focus === 'sidebar' && !state.accountSelector.active && !state.modelStudio.active && !state.palette.open && !state.helpOpen;
+  const focused = state.focus === 'sidebar' && !state.accountSelector.active && !state.modelStudio.active && !state.liveRun.running && !state.palette.open && !state.helpOpen;
   const lines: string[] = [];
 
   let lastGroup = '';
@@ -172,7 +175,7 @@ function renderInspector(state: TuiState, width: number, height: number): string
 function renderCommandInput(state: TuiState, cols: number): { lines: string[]; cursorCol?: number } {
   const tok = activeTokens();
   const ic = icons();
-  const isFocused = state.focus === 'input' && !state.accountSelector.active && !state.modelStudio.active && !state.palette.open && !state.helpOpen;
+  const isFocused = state.focus === 'input' && !state.accountSelector.active && !state.modelStudio.active && !state.liveRun.running && !state.palette.open && !state.helpOpen;
   const borderHex = isFocused ? tok.borderFocused : tok.borderSubtle;
   const inputBg = tok.surfaceElevated;
 
@@ -192,9 +195,11 @@ function renderCommandInput(state: TuiState, cols: number): { lines: string[]; c
   let cursorCol: number | undefined;
 
   if (!state.inputBuffer) {
-    const placeholder = isFocused
-      ? 'Type command (quota, switch, login, model, theme, help) or natural-language task...'
-      : 'Press / or Tab to enter a command or task prompt...';
+    const placeholder = state.liveRun.running
+      ? 'Live run in progress — ↑↓/PgUp/PgDn scroll · f follow · m split/full · Ctrl+C stop'
+      : isFocused
+        ? 'Type command (quota, switch, login, model, theme, help) or natural-language task...'
+        : 'Press / or Tab to enter a command or task prompt...';
     body = span(clipText(placeholder, availW), tok.textMuted, { restoreBgHex: inputBg });
     if (isFocused) cursorCol = prefixW + 1;
   } else {
@@ -221,15 +226,19 @@ function renderCommandInput(state: TuiState, cols: number): { lines: string[]; c
 function renderFooter(state: TuiState, cols: number): string {
   const tok = activeTokens();
   const bg = tok.sidebarBg;
-  const hints: Array<[string, string]> = state.modelStudio.active
-    ? [['↑↓', 'Select'], ['Tab', 'Search/Cat/List'], ['←→', 'Category'], ['Enter', 'Confirm'], ['k', 'API key'], ['a', 'Add key'], ['Esc', 'Cancel']]
-    : state.accountSelector.active
-      ? [['↑↓', 'Select'], ['Enter', 'Confirm'], ['1-9', 'Pick'], ['n', 'Add'], ['g', 'Guest'], ['Esc', 'Back']]
-      : state.focus === 'input'
-        ? [['Enter', 'Run'], ['Tab', 'Complete/Next'], ['↑↓', 'History'], ['Esc', 'Unfocus'], ['Ctrl+C', 'Exit']]
-        : state.activeNav === 'quota'
-          ? [['r', 'Measure'], ['a', 'Full scan'], ['f', 'Filter'], ['Enter', 'Detail'], ['Tab', 'Focus'], ['Ctrl+K', 'Palette']]
-          : [['Tab', 'Focus'], ['↑↓', 'Navigate'], ['Enter', 'Open'], ['/', 'Command'], ['Ctrl+K', 'Palette'], ['?', 'Help']];
+  const hints: Array<[string, string]> = state.liveRun.active
+    ? (state.liveRun.running
+        ? [['↑↓/PgUp', 'Scroll'], ['f', 'Auto-follow'], ['m', 'Split/Full'], ['Ctrl+C', 'Stop']]
+        : [['↑↓/PgUp', 'Scroll'], ['f', 'Follow'], ['m', 'Split/Full'], ['/', 'Command'], ['c', 'Close'], ['Ctrl+K', 'Palette']])
+    : state.modelStudio.active
+      ? [['↑↓', 'Select'], ['Tab', 'Search/Cat/List'], ['←→', 'Category'], ['Enter', 'Confirm'], ['k', 'API key'], ['a', 'Add key'], ['Esc', 'Cancel']]
+      : state.accountSelector.active
+        ? [['↑↓', 'Select'], ['Enter', 'Confirm'], ['1-9', 'Pick'], ['n', 'Add'], ['g', 'Guest'], ['Esc', 'Back']]
+        : state.focus === 'input'
+          ? [['Enter', 'Run'], ['Tab', 'Complete/Next'], ['↑↓', 'History'], ['Esc', 'Unfocus'], ['Ctrl+C', 'Exit']]
+          : state.activeNav === 'quota'
+            ? [['r', 'Measure'], ['a', 'Full scan'], ['f', 'Filter'], ['Enter', 'Detail'], ['Tab', 'Focus'], ['Ctrl+K', 'Palette']]
+            : [['Tab', 'Focus'], ['↑↓', 'Navigate'], ['Enter', 'Open'], ['/', 'Command'], ['Ctrl+K', 'Palette'], ['?', 'Help']];
 
   const compactHints = cols < 96 ? hints.slice(0, 4) : hints;
   const left = '  ' + compactHints
@@ -307,7 +316,7 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
 
   const headerLines = renderHeader(state, safeCols); // 2 lines
   const showSidebar = safeCols >= 100;
-  const showInspector = safeCols >= 120 && !state.modelStudio.active;
+  const showInspector = safeCols >= 120 && !state.modelStudio.active && !state.liveRun.active;
   const compactNavLines = showSidebar ? [] : [renderCompactNavStrip(state, safeCols)];
   const cmd = renderCommandInput(state, safeCols); // 2 lines
   const footerLine = renderFooter(state, safeCols); // 1 line
@@ -322,15 +331,25 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
   const sidebarLines = showSidebar
     ? panelMemo.getOrCompute(
         'sidebar',
-        `${themeKey}|${sidebarW}x${bodyHeight}|${state.activeNav}|${state.sidebarIdx}|${state.focus}|${state.accountSelector.active}|${state.modelStudio.active}|${state.palette.open}|${state.helpOpen}`,
+        `${themeKey}|${sidebarW}x${bodyHeight}|${state.activeNav}|${state.sidebarIdx}|${state.focus}|${state.accountSelector.active}|${state.modelStudio.active}|${state.liveRun.active}|${state.liveRun.running}|${state.palette.open}|${state.helpOpen}`,
         () => renderSidebar(state, sidebarW, bodyHeight)
       )
     : [];
 
   let centerPanelLines: string[];
   let workspaceTotalLines = bodyHeight;
+  let workspaceViewportHeight = bodyHeight;
 
-  if (state.modelStudio.active) {
+  if (state.liveRun.active) {
+    // Dedicated full-width Live Execution Multiview (Left Live Stream + Right Live Telemetry & Result Panel)
+    const liveRes = renderLiveRunMultiview(state, centerW, bodyHeight);
+    centerPanelLines = liveRes.lines;
+    workspaceTotalLines = liveRes.totalStreamLines;
+    workspaceViewportHeight = liveRes.viewportHeight;
+    if (state.liveRun.autoFollow) {
+      state.liveRun.scrollOffset = liveRes.effectiveScroll;
+    }
+  } else if (state.modelStudio.active) {
     // Dedicated full-width Split-Pane Model Studio (owns Center + Right area)
     const studioRes = renderModelStudioScreen(state, centerW, bodyHeight);
     centerPanelLines = studioRes.lines;
@@ -429,14 +448,14 @@ export function renderTuiFrame(state: TuiState, cols: number, rows: number): Ren
     const searchRow = headerLines.length + compactNavLines.length + 3;
     const searchCol = (showSidebar ? sidebarW + 1 : 0) + 11 + displayWidth(state.modelStudio.searchQuery);
     cursorPos = { row: searchRow, col: Math.min(safeCols - 2, searchCol) };
-  } else if (cmd.cursorCol && !state.palette.open && !state.helpOpen && !state.accountSelector.active && !state.modelStudio.active) {
+  } else if (cmd.cursorCol && !state.palette.open && !state.helpOpen && !state.accountSelector.active && !state.modelStudio.active && !state.liveRun.running) {
     cursorPos = { row: inputRowIdx, col: cmd.cursorCol };
   }
 
   return {
     lines: frame,
     cursorPos,
-    workspaceViewportHeight: bodyHeight,
+    workspaceViewportHeight,
     workspaceTotalLines
   };
 }

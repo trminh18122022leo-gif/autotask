@@ -64,6 +64,7 @@ import {
   buildModelStudioEntries,
   filterModelStudioEntries
 } from '../src/ui/tui/views/model-studio.js';
+import { LiveOutputInterceptor, ingestLiveOutputLine } from '../src/ui/tui/live-capture.js';
 import { buildSavedUrlEntriesForAccount } from '../src/ui/tui/views/account-selector.js';
 import { buildQuotaMatrixRows } from '../src/ui/tui/views/quota-view.js';
 import { TUI_NAV_ITEMS, type TuiDataSnapshot } from '../src/ui/tui/types.js';
@@ -767,4 +768,160 @@ test('V3-04: Virtualized window range & FocusManager handle long lists cleanly',
   const zones = ['list', 'search', 'categories'] as const;
   assert.equal(FocusManager.cycle(zones, 'list', false), 'search');
   assert.equal(FocusManager.cycle(zones, 'list', true), 'categories');
+});
+
+test('MV-01: LiveOutputInterceptor captures and parses real agent execution logs and restores stdout/console cleanly', () => {
+  const ctx = createAgentContext({ headless: true });
+  const snap = buildMockTuiSnapshot();
+  const state = createInitialTuiState(snap, ctx, { openAccountSelectorOnStart: false });
+  const lr = state.liveRun;
+  lr.active = true;
+  lr.running = true;
+
+  let updates = 0;
+  const origLog = console.log;
+  const origWrite = process.stdout.write;
+  const interceptor = new LiveOutputInterceptor(lr, () => { updates++; });
+  interceptor.start();
+  try {
+    console.log('↻ KEY ROTATE trminh29376_id__k3 ──▶ prf_1_gem_vnguyen#k4/gemini-3-flash-preview [slot 4/10] (Xoay vòng)');
+    console.log('├── Python Math Verifier đã tính kiểm chứng 1 câu toán/xác suất');
+    console.log('↻ KEY FAILOVER prf_1#k4/gemini-3.5-flash ──▶ prf_1#k5/gemini-3.5-flash [slot 9/10] (HTTP 503 [OVERLOAD])');
+    process.stdout.write('\r› Điền DOM ██████████ 60%\r› Điền DOM ████████████████████ 100%\n');
+    console.log('┌─ Bước 6 Đang lập kế hoạch ReAct...');
+    console.log('├─ AI Model : gemini-3.5-flash-lite [prf_1_gem_vnguyen · 3676ms]');
+    console.log('[Run Log] Log chi tiết đã lưu tại: C:\\Users\\Admin\\autotask\\.private\\logs\\demo.md');
+  } finally {
+    interceptor.stop();
+  }
+
+  // Original console & stdout must be restored identically
+  assert.strictEqual(console.log, origLog);
+  assert.strictEqual(process.stdout.write, origWrite);
+
+  assert.ok(updates >= 5);
+  assert.equal(lr.rotateCount, 1);
+  assert.equal(lr.failoverCount, 1);
+  assert.equal(lr.domProgressPct, 100);
+  assert.equal(lr.activeModel, 'gemini-3.5-flash-lite');
+  assert.ok(lr.activeKeySlot?.includes('slot 9/10'));
+  assert.ok(lr.currentStep?.includes('Bước 6'));
+  assert.ok(lr.runLogPath?.endsWith('demo.md'));
+});
+
+test('MV-02: Live Execution Multiview maintains exact geometry across all resolutions (80x24..200x55) and NO_COLOR', () => {
+  const oldNo = process.env.NO_COLOR;
+  try {
+    process.env.NO_COLOR = '1';
+    const ctx = createAgentContext({ headless: true });
+    const snap = buildMockTuiSnapshot();
+    const state = createInitialTuiState(snap, ctx, { openAccountSelectorOnStart: false });
+    state.liveRun.active = true;
+    state.liveRun.running = false;
+    state.liveRun.splitView = true;
+    state.liveRun.prompt = 'Mở MI2020 làm bài kiểm tra trắc nghiệm số 9 và báo lịch deadline';
+    state.liveRun.startedAt = Date.now() - 372_800;
+    state.liveRun.finishedAt = Date.now();
+    state.liveRun.resultStatus = 'DONE';
+    state.liveRun.resultDurationMs = 372_800;
+    state.liveRun.resultModelCalls = 6;
+    state.liveRun.resultSummary = 'Hoàn thành Bài kiểm tra trắc nghiệm số 9 đạt 10.00/10.00 (100%).';
+
+    ingestLiveOutputLine(state.liveRun, '↻ KEY ROTATE k3 ──▶ prf_1#k4/gemini-3-flash-preview [slot 4/10]');
+    ingestLiveOutputLine(state.liveRun, '› Điền DOM ██████████ 100%');
+    ingestLiveOutputLine(state.liveRun, '┌─ Bước 6 Đang lập kế hoạch ReAct...');
+    ingestLiveOutputLine(state.liveRun, '├─ AI Model : gemini-3.5-flash-lite [prf_1 · 3676ms]');
+    ingestLiveOutputLine(state.liveRun, '└─ Quan sát ✓: Đã xác nhận nộp bài thành công. Điểm: 10.00/10.00 (100%)');
+
+    const sizes: Array<[number, number]> = [
+      [80, 24],
+      [100, 30],
+      [120, 35],
+      [132, 36],
+      [160, 45],
+      [200, 55]
+    ];
+
+    for (const [cols, rows] of sizes) {
+      const frame = renderTuiFrame(state, cols, rows);
+      assert.equal(frame.lines.length, rows, `Multiview rows mismatch at ${cols}×${rows}`);
+      for (let i = 0; i < frame.lines.length; i++) {
+        assert.equal(frame.lines[i].includes('\x1b['), false, `NO_COLOR leak on row ${i} at ${cols}×${rows}`);
+        assert.equal(displayWidth(frame.lines[i]), cols, `Multiview width mismatch on row ${i} at ${cols}×${rows}`);
+      }
+      const joined = frame.lines.join('\n');
+      assert.ok(joined.includes('Live Execution'), `Missing header at ${cols}×${rows}`);
+      assert.ok(joined.includes('10.00/10.00'), `Missing result summary at ${cols}×${rows}`);
+      if (cols >= 120) {
+        assert.ok(joined.includes('Model & key rotation'), `Missing right Multiview panel at ${cols}×${rows}`);
+        assert.ok(joined.includes('Multiview'), `Missing Multiview mode badge at ${cols}×${rows}`);
+      }
+    }
+
+    // Toggle to Full Stream single-column mode
+    state.liveRun.splitView = false;
+    const fullFrame = renderTuiFrame(state, 132, 36);
+    assert.equal(fullFrame.lines.length, 36);
+    assert.ok(fullFrame.lines.every(l => displayWidth(l) === 132));
+    assert.ok(fullFrame.lines.join('\n').includes('Full Stream'));
+  } finally {
+    if (oldNo === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = oldNo;
+  }
+});
+
+test('MV-03: Multiview vertical divider stays perfectly straight across scrolling even with emoji-heavy backend logs', () => {
+  const oldNo = process.env.NO_COLOR;
+  try {
+    process.env.NO_COLOR = '1';
+    const ctx = createAgentContext({ headless: true });
+    const snap = buildMockTuiSnapshot();
+    const state = createInitialTuiState(snap, ctx, { openAccountSelectorOnStart: false });
+    state.liveRun.active = true;
+    state.liveRun.running = false;
+    state.liveRun.splitView = true;
+    state.liveRun.autoFollow = false;
+    state.liveRun.prompt = 'Truy cập lms và kiểm tra khóa học Kỹ năng mềm';
+    state.liveRun.startedAt = Date.now() - 44_900;
+    state.liveRun.finishedAt = Date.now();
+    state.liveRun.resultStatus = 'DONE';
+    state.liveRun.resultSummary = '✅ Đã truy cập khóa học Kỹ năng mềm';
+
+    // Exact emoji-heavy lines that previously shifted the Windows Terminal divider
+    const noisyLines = [
+      '╭─ Bước 5 Đang lập kế hoạch ReAct...',
+      '├─ 🧠 AI Model : gemini-3.5-flash-lite [trminh29376_id · 6333ms]',
+      '├─ 💬 Suy nghĩ : Đã truy cập thành công vào khóa học Kỹ năng mềm (id=469)',
+      '├─ 📖 Kế hoạch : Báo cáo kết quả kiểm tra tiến độ hoàn thành các bài tập/chương',
+      '├─ ⚡ Hành động : agent.reportResult ({"status":"DONE","summary":"Đã truy cập khóa học"})',
+      '└─ Quan sát ✔: [BÁO CÁO KẾT QUẢ - DONE]',
+      '[Run Log] 📄 Log chi tiết đã lưu tại: C:\\Users\\Admin\\autotask\\.private\\logs\\2026.md',
+      '[Playbook Memory] 💾 Đã ghi nhớ kịch bản "lms.hust.edu.vn • GENERAL • kỹ năng mềm"'
+    ];
+    for (const line of noisyLines) {
+      ingestLiveOutputLine(state.liveRun, line, '14:04:01');
+    }
+
+    // Confirm Stage has no stray box-drawing corner glyph and zero emojis remain in stream lines
+    assert.equal(state.liveRun.currentStep?.startsWith('╭'), false);
+    assert.equal(state.liveRun.lines.some(l => /[\u{1F300}-\u{1FAFF}⚡📖💬📄💾🧠]/u.test(l.text)), false);
+
+    // Check across multiple scroll offsets that the single unified divider column is at the EXACT same character index on every body row
+    for (const offset of [0, 2, 4]) {
+      state.liveRun.scrollOffset = offset;
+      const frame = renderTuiFrame(state, 132, 30);
+      // Body rows of Multiview start at row 5 (header 2 + liveRun header 3) and end at row 26 (before 2 cmd + 1 footer)
+      const expectedCol = 21 + 1 + (132 - 21 - 1 - Math.min(48, Math.max(34, Math.floor((132 - 21 - 1) * 0.40))) - 1);
+      for (let r = 5; r < 27; r++) {
+        const line = frame.lines[r];
+        assert.equal(displayWidth(line), 132, `Width mismatch on row ${r} at scroll=${offset}`);
+        const ch = line[expectedCol];
+        assert.ok(ch === '│' || ch === '┃', `Divider misaligned on row ${r} at scroll=${offset}: got "${ch}" in "${line.slice(expectedCol - 5, expectedCol + 6)}"`);
+        // Ensure there is NOT a double vertical bar right next to it
+        assert.notEqual(line[expectedCol - 1], '│');
+        assert.notEqual(line[expectedCol + 1], '│');
+      }
+    }
+  } finally {
+    if (oldNo === undefined) delete process.env.NO_COLOR; else process.env.NO_COLOR = oldNo;
+  }
 });

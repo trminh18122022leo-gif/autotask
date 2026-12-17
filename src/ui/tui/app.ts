@@ -42,9 +42,10 @@ import { runModelCenter, runLiveQuotaWatchUi } from '../model-center-cli.js';
 import { runAppearanceStudio } from '../appearance-cli.js';
 import { runTaskQueueCli } from '../task-queue-cli.js';
 import { promptSecret } from '../../security/secure-input.js';
-import { scanAndSelectModelFromApiKey, renderAgentResultBanner } from '../../agent/cli.js';
+import { scanAndSelectModelFromApiKey } from '../../agent/cli.js';
 import { TuiScreen } from './screen.js';
 import { FocusManager } from './components.js';
+import { LiveOutputInterceptor, ingestLiveOutputLine } from './live-capture.js';
 import { getCommandSuggestion, renderTuiFrame } from './layout.js';
 import { buildSavedUrlEntriesForAccount } from './views/account-selector.js';
 import { buildQuotaMatrixRows } from './views/quota-view.js';
@@ -211,6 +212,20 @@ export function createInitialTuiState(data: TuiDataSnapshot, ctx: AgentContext, 
       scrollOffset: 0,
       narrowDetailOpen: false
     },
+    liveRun: {
+      active: false,
+      running: false,
+      splitView: true,
+      kind: 'agent',
+      prompt: '',
+      startedAt: 0,
+      tick: 0,
+      autoFollow: true,
+      scrollOffset: 0,
+      lines: [],
+      rotateCount: 0,
+      failoverCount: 0
+    },
     quota: {
       measuring: false,
       measureMode: 'standard',
@@ -255,6 +270,8 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
   const state = createInitialTuiState(initialData, ctx, opts);
   const screen = new TuiScreen();
   let measureTimer: ReturnType<typeof setInterval> | null = null;
+  let liveTickTimer: ReturnType<typeof setInterval> | null = null;
+  let activeInterceptor: LiveOutputInterceptor | null = null;
   let resizeTimer: ReturnType<typeof setTimeout> | null = null;
   let lastViewportHeight = 16;
   let lastTotalLines = 0;
@@ -302,6 +319,13 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
     if (measureTimer) {
       clearInterval(measureTimer);
       measureTimer = null;
+    }
+  };
+
+  const stopLiveTimer = () => {
+    if (liveTickTimer) {
+      clearInterval(liveTickTimer);
+      liveTickTimer = null;
     }
   };
 
@@ -364,6 +388,8 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
   };
 
   const openModelStudio = (pendingPrompt?: string) => {
+    if (state.liveRun.running) return;
+    state.liveRun.active = false;
     state.accountSelector.active = false;
     state.palette.open = false;
     state.helpOpen = false;
@@ -384,6 +410,8 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
   };
 
   const openAccountSelector = () => {
+    if (state.liveRun.running) return;
+    state.liveRun.active = false;
     state.modelStudio.active = false;
     const ids = Object.keys(state.data.accounts);
     const curIdx = state.activeAccountId ? Math.max(0, ids.indexOf(state.activeAccountId)) : 0;
@@ -402,6 +430,8 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
   };
 
   const selectNav = (id: TuiNavId) => {
+    if (state.liveRun.running) return;
+    state.liveRun.active = false;
     state.accountSelector.active = false;
     state.modelStudio.active = false;
     state.activeNav = id;
@@ -427,6 +457,11 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
       if (exited) return;
       exited = true;
       stopMeasureTimer();
+      stopLiveTimer();
+      if (activeInterceptor) {
+        activeInterceptor.stop();
+        activeInterceptor = null;
+      }
       if (resizeTimer) { clearTimeout(resizeTimer); resizeTimer = null; }
       stdin.removeListener('keypress', onKey);
       stdout.removeListener('resize', onResize);
@@ -463,18 +498,94 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
       }
     };
 
+    /** Runs an agent task or login LIVE inside Command Deck Multiview (no alt-screen suspend, zero backend changes). */
+    const startLiveMultiviewRun = async (
+      kind: 'agent' | 'login',
+      labelPrompt: string,
+      executor: () => Promise<{ status: string; summary: string; durationMs?: number; modelCalls?: number }>
+    ) => {
+      if (state.liveRun.running) return;
+      state.accountSelector.active = false;
+      state.modelStudio.active = false;
+      state.palette.open = false;
+      state.helpOpen = false;
+      state.activeNav = 'workspace';
+      state.sidebarIdx = TUI_NAV_ITEMS.findIndex(n => n.id === 'workspace');
+      state.focus = 'workspace';
+
+      state.liveRun = {
+        active: true,
+        running: true,
+        splitView: state.liveRun.splitView,
+        kind,
+        prompt: labelPrompt,
+        startedAt: Date.now(),
+        tick: 0,
+        autoFollow: true,
+        scrollOffset: 0,
+        lines: [],
+        rotateCount: 0,
+        failoverCount: 0
+      };
+      setStatus('info', kind === 'login' ? 'Live Run · Authenticating on target LMS...' : 'Live Run · Autonomous agent executing in Multiview');
+      renderNow();
+
+      const interceptor = new LiveOutputInterceptor(state.liveRun, () => scheduleRender());
+      activeInterceptor = interceptor;
+      interceptor.start();
+
+      stopLiveTimer();
+      liveTickTimer = setInterval(() => {
+        if (!state.liveRun.running || exited) return;
+        state.liveRun.tick++;
+        syncFromCtx();
+        state.data.telemetry = getKeySlotTelemetrySnapshot();
+        scheduleRender();
+      }, 200);
+
+      try {
+        const res = await executor();
+        state.liveRun.resultStatus = res.status;
+        state.liveRun.resultSummary = res.summary;
+        state.liveRun.resultDurationMs = res.durationMs;
+        state.liveRun.resultModelCalls = res.modelCalls;
+        pushActivity(
+          res.status === 'DONE' ? 'SUCCESS' : res.status === 'FAILED' ? 'ERROR' : 'REVIEW',
+          `[${res.status}] ${res.summary.slice(0, 180)}`
+        );
+        setStatus(
+          res.status === 'DONE' ? 'success' : res.status === 'FAILED' ? 'error' : 'warning',
+          `${res.status} · Press / for next command or c to close Multiview`
+        );
+      } catch (err: any) {
+        const msg = err?.message || String(err);
+        ingestLiveOutputLine(state.liveRun, `✖ ${msg}`);
+        state.liveRun.resultStatus = 'FAILED';
+        state.liveRun.resultSummary = msg;
+        pushActivity('ERROR', msg.slice(0, 180));
+        setStatus('error', `Run failed · Press c to close Multiview`);
+      } finally {
+        stopLiveTimer();
+        interceptor.stop();
+        if (activeInterceptor === interceptor) activeInterceptor = null;
+        state.liveRun.running = false;
+        state.liveRun.finishedAt = Date.now();
+        syncFromCtx();
+        await refreshData();
+      }
+    };
+
     const runPendingPromptWithCurrentModel = async (promptText: string) => {
       pushActivity('AI', `Prompt: ${promptText}`);
-      await runSuspended(async () => {
+      await startLiveMultiviewRun('agent', promptText, async () => {
         const result = await runAgentLoop(promptText, ctx);
-        renderAgentResultBanner(result);
-        pushActivity(
-          result.status === 'DONE' ? 'SUCCESS' : result.status === 'FAILED' ? 'ERROR' : 'REVIEW',
-          `[${result.status}] ${result.summary.slice(0, 180)}`
-        );
-      }, true);
-      syncFromCtx();
-      selectNav('workspace');
+        return {
+          status: result.status,
+          summary: result.summary,
+          durationMs: result.durationMs,
+          modelCalls: result.modelCalls
+        };
+      });
     };
 
     const executeCommandString = async (rawCmd: string) => {
@@ -733,15 +844,17 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         return;
       }
       if (lower === 'login' || lower === 'dang nhap' || lower === 'signin') {
-        await runSuspended(async () => {
-          console.log(`\nAuthenticating into ${ctx.config.targetWebUrl || state.targetWebUrl}...\n`);
+        const targetUrl = ctx.config.targetWebUrl || state.targetWebUrl;
+        await startLiveMultiviewRun('login', `Sign in · ${targetUrl}`, async () => {
+          const t0 = Date.now();
           const res = await executeAgentTool({ tool: 'account.login', args: {} }, ctx);
-          console.log(res.observationText);
-          pushActivity(res.success ? 'SUCCESS' : 'ERROR', res.observationText);
-        }, true);
-        syncFromCtx();
-        setStatus(ctx.isLoggedIn ? 'success' : 'warning', ctx.isLoggedIn ? 'Signed in' : 'Login incomplete');
-        renderNow();
+          ingestLiveOutputLine(state.liveRun, res.observationText);
+          return {
+            status: res.success ? 'DONE' : 'WAITING_FOR_AUTH',
+            summary: res.observationText,
+            durationMs: Date.now() - t0
+          };
+        });
         return;
       }
 
@@ -839,6 +952,66 @@ export async function runInteractiveTui(opts: RunInteractiveTuiOptions = {}): Pr
         state.helpOpen = true;
         renderNow();
         return;
+      }
+
+      // 2.4. Live Execution Multiview keyboard handling (works BOTH during running & after completion)
+      if (state.liveRun.active && (state.liveRun.running || state.focus !== 'input')) {
+        const lr = state.liveRun;
+        const maxScr = Math.max(0, lastTotalLines - lastViewportHeight);
+        if (key.name === 'up' || str === 'k') {
+          lr.autoFollow = false;
+          lr.scrollOffset = Math.max(0, lr.scrollOffset - 1);
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'down' || str === 'j') {
+          lr.scrollOffset = Math.min(maxScr, lr.scrollOffset + 1);
+          if (lr.scrollOffset >= maxScr) lr.autoFollow = true;
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'pageup') {
+          lr.autoFollow = false;
+          lr.scrollOffset = Math.max(0, lr.scrollOffset - Math.max(4, lastViewportHeight - 2));
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'pagedown') {
+          lr.scrollOffset = Math.min(maxScr, lr.scrollOffset + Math.max(4, lastViewportHeight - 2));
+          if (lr.scrollOffset >= maxScr) lr.autoFollow = true;
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'home') {
+          lr.autoFollow = false;
+          lr.scrollOffset = 0;
+          scheduleRender();
+          return;
+        }
+        if (key.name === 'end' || str === 'f' || str === 'F') {
+          lr.autoFollow = !lr.autoFollow || key.name === 'end';
+          if (lr.autoFollow) lr.scrollOffset = maxScr;
+          scheduleRender();
+          return;
+        }
+        if (str === 'm' || str === 'M') {
+          lr.splitView = !lr.splitView;
+          scheduleRender();
+          return;
+        }
+        if (!lr.running && (str === 'c' || str === 'C' || key.name === 'escape')) {
+          lr.active = false;
+          state.focus = 'input';
+          setStatus('info', 'Returned to Command Deck');
+          renderNow();
+          return;
+        }
+        if (!lr.running && str === '/') {
+          state.focus = 'input';
+          renderNow();
+          return;
+        }
+        if (lr.running) return;
       }
 
       // 2.5. In-Place Interactive Model Studio (V3 Section 6 — zero network calls during browse/search)
